@@ -6,14 +6,14 @@ Keep health data private to its owner.
 ## Requirements
 
 ### Requirement: Owner-only access
-The app MUST require sign-in, and SHALL show entries, photos and measurements only to the user who recorded them.
+The app MUST require sign-in, and SHALL show entries, photos, measurements and sleep only to the user who recorded them.
 
 #### Scenario: Signed-out visitor
 - **WHEN** someone who is not signed in opens any entry or photo address
 - **THEN** no health data is shown
 
 ### Requirement: Limited sharing for recognition
-The app SHALL send only the food photo to an AI recognition service, with any location data removed, and MUST NOT send symptoms, bowel movements, measurements or identity with it.
+The app SHALL send only the food photo to an AI recognition service, with any location data removed, and MUST NOT send symptoms, bowel movements, measurements, sleep or identity with it.
 
 #### Scenario: Photo recognised
 - **WHEN** a food photo is sent for recognition
@@ -30,9 +30,16 @@ The app MUST give an assistant access over MCP only after the signed-in user app
 - **WHEN** the user revokes a connected assistant
 - **THEN** its next request is refused
 
+### Requirement: Disconnect Google Health
+The app SHALL let the user disconnect Google Health at any time, and MUST then stop importing and discard its access.
+
+#### Scenario: Disconnected
+- **WHEN** the user disconnects Google Health
+- **THEN** no further sleep is imported and the stored access is removed
+
 ### Requirement: Export and delete
 The app SHALL let the user export all their data and permanently delete it.
 
 #### Scenario: Data deleted
 - **WHEN** the user confirms deleting everything
-- **THEN** all entries, photos and measurements are removed
+- **THEN** all entries, photos, measurements and imported sleep are removed

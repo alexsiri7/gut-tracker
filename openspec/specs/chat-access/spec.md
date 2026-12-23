@@ -6,15 +6,15 @@ Let the user discuss their results with an AI assistant, through an MCP server, 
 ## Requirements
 
 ### Requirement: Read the log over MCP
-The app SHALL offer an MCP server through which a connected assistant can read the user's meals, drinks, gut checks and weekly measures for any date range.
+The app SHALL offer an MCP server through which a connected assistant can read the user's meals, drinks, gut checks, weekly measures and sleep for any date range.
 
 #### Scenario: Assistant reads a week
 - **WHEN** a connected assistant asks for the last seven days
-- **THEN** it receives every entry in that range with its time
+- **THEN** it receives every entry in that range with its time, and each night's sleep
 
 #### Scenario: Days with nothing logged
-- **WHEN** the range includes days without a symptom rating
-- **THEN** those days are reported as unrated, not as good days
+- **WHEN** the range includes days without a symptom rating or sleep data
+- **THEN** those are reported as unrated or unknown, not as good days or short nights
 
 ### Requirement: Read suspects over MCP
 The MCP server SHALL return each suspect with the same with and without counts, and the same thin-evidence label, that the app shows.

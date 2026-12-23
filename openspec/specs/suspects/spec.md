@@ -26,6 +26,13 @@ The app SHALL include coffee and water intake among the possible suspects.
 - **WHEN** enough rated days have three or more coffees
 - **THEN** those days are compared with the rest
 
+### Requirement: Cover short sleep
+The app SHALL include nights with under six hours asleep among the possible suspects, and MUST leave nights with unknown sleep out of that comparison.
+
+#### Scenario: Short nights
+- **WHEN** enough rated days follow nights of under six hours
+- **THEN** those days are compared with days after longer nights
+
 ### Requirement: Admit thin evidence
 The app MUST label a suspect as having too few days until there are at least five rated days with it and five without it, and MUST NOT describe any suspect as a proven cause.
 

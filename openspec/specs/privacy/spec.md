@@ -13,11 +13,22 @@ The app MUST require sign-in, and SHALL show entries, photos and measurements on
 - **THEN** no health data is shown
 
 ### Requirement: Limited sharing for recognition
-The app SHALL send only the food photo to a recognition service, and MUST NOT send symptoms, bowel movements, measurements or identity with it.
+The app SHALL send only the food photo to an AI recognition service, with any location data removed, and MUST NOT send symptoms, bowel movements, measurements or identity with it.
 
 #### Scenario: Photo recognised
 - **WHEN** a food photo is sent for recognition
-- **THEN** the request carries no other health data and no identity
+- **THEN** the request carries no location, no other health data and no identity
+
+### Requirement: Assistant access by consent
+The app MUST give an assistant access over MCP only after the signed-in user approves that connection, and SHALL let the user revoke it at any time.
+
+#### Scenario: Unapproved connection
+- **WHEN** an assistant without the user's approval calls the MCP server
+- **THEN** it receives no health data
+
+#### Scenario: Access revoked
+- **WHEN** the user revokes a connected assistant
+- **THEN** its next request is refused
 
 ### Requirement: Export and delete
 The app SHALL let the user export all their data and permanently delete it.

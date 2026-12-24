@@ -9,7 +9,7 @@ Log what was eaten from a photo, with AI filling in the entry, and capture likel
 The app SHALL let the user log a meal, snack or drink by taking or choosing a photo, recording the time it was eaten.
 
 #### Scenario: Meal photographed
-- **WHEN** the user takes a photo of a meal and saves it
+- **WHEN** the user takes a photo of a meal and saves it after recognition has succeeded
 - **THEN** the meal appears in today's log with its photo, name, foods and time
 
 #### Scenario: Earlier photo chosen
@@ -32,11 +32,26 @@ The app SHALL use AI to fill in the entry from the photo: a name for the dish, e
 - **THEN** the corrected foods and ingredients replace the earlier ones everywhere, including in suspects
 
 ### Requirement: Save without waiting
-The app SHALL let the user save as soon as the photo is taken, and finish recognition afterwards.
+The app SHALL let the user save as soon as the photo is taken, and finish recognition afterwards. Recognition that ends later MUST NOT change anything the user has entered or restore anything the user has removed.
 
 #### Scenario: Saved before recognition ends
 - **WHEN** the user saves while recognition is still running
 - **THEN** the meal is logged with its photo and time, and its foods are filled in when recognition ends and marked as not yet checked by the user
+
+#### Scenario: Edited before recognition ends
+- **WHEN** the user adds or removes a food while recognition is still running
+- **THEN** the finished recognition keeps the added food and does not restore the removed one
+
+### Requirement: Check recognised foods
+The app SHALL treat recognised foods as not yet checked until the user accepts or corrects them. Saving a meal while its recognised foods are shown counts as accepting them, and the user MUST be able to accept the foods of a saved meal without changing them.
+
+#### Scenario: Shown and saved
+- **WHEN** the user saves a meal while its recognised foods are shown
+- **THEN** those foods are checked
+
+#### Scenario: Correct result accepted later
+- **WHEN** the user accepts the unchecked foods of a saved meal without changes
+- **THEN** they are no longer marked as not yet checked
 
 ### Requirement: Ask about hidden ingredients
 The app SHALL ask about likely trigger ingredients that a photo cannot show, such as onion or garlic in a sauce, and MUST NOT record them as present unless the user confirms them.

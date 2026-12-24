@@ -38,8 +38,12 @@ The app SHALL let the user disconnect Google Health at any time, and MUST then s
 - **THEN** no further sleep is imported and the stored access is removed
 
 ### Requirement: Export and delete
-The app SHALL let the user export all their data and permanently delete it.
+The app SHALL let the user export all their data and permanently delete it. Deleting everything MUST also disconnect Google Health, discard its access and revoke every assistant.
 
 #### Scenario: Data deleted
 - **WHEN** the user confirms deleting everything
 - **THEN** all entries, photos, measurements and imported sleep are removed
+
+#### Scenario: Connections after deletion
+- **WHEN** the user has deleted everything
+- **THEN** no further sleep is imported, and a previously approved assistant is refused

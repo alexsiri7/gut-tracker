@@ -1,0 +1,86 @@
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from main import create_app
+
+BEARER = {"Authorization": "Bearer token"}
+
+
+@pytest.fixture
+def client_for(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("SUPABASE_URL", "https://supabase.test")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "publishable")
+    static = tmp_path / "static"
+    (static / "assets").mkdir(parents=True)
+    (static / "index.html").write_text("the app")
+    (static / "assets" / "app.js").write_text("script")
+    (tmp_path / "main.py").write_text("source")
+
+    @contextmanager
+    def make(supabase: Callable[[httpx.Request], httpx.Response]) -> Iterator[TestClient]:
+        with TestClient(create_app(static, httpx.MockTransport(supabase))) as client:
+            yield client
+
+    return make
+
+
+def supabase_down(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("down", request=request)
+
+
+def test_me_returns_the_user_supabase_names(client_for):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://supabase.test/auth/v1/user"
+        assert request.headers["apikey"] == "publishable"
+        assert request.headers["authorization"] == "Bearer token"
+        return httpx.Response(200, json={"id": "1", "email": "a@example.com", "role": "x"})
+
+    with client_for(supabase) as client:
+        assert client.get("/api/me", headers=BEARER).json() == {"id": "1", "email": "a@example.com"}
+
+
+def test_no_token_is_refused(client_for):
+    with client_for(supabase_down) as client:
+        assert client.get("/api/me").status_code == 401
+
+
+@pytest.mark.parametrize(("supabase_status", "status"), [(401, 401), (403, 401), (500, 503)])
+def test_only_a_refusal_from_supabase_reads_as_signed_out(client_for, supabase_status, status):
+    with client_for(lambda _: httpx.Response(supabase_status)) as client:
+        assert client.get("/api/me", headers=BEARER).status_code == status
+
+
+def test_unreachable_supabase_is_an_outage(client_for):
+    with client_for(supabase_down) as client:
+        assert client.get("/api/me", headers=BEARER).status_code == 503
+
+
+@pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])
+def test_pages_get_the_app(client_for, page):
+    with client_for(supabase_down) as client:
+        response = client.get(page)
+        assert response.text == "the app"
+        assert response.headers["cache-control"] == "no-cache"
+
+
+def test_built_assets_are_cached_for_good(client_for):
+    with client_for(supabase_down) as client:
+        response = client.get("/assets/app.js")
+        assert response.text == "script"
+        assert "immutable" in response.headers["cache-control"]
+
+
+@pytest.mark.parametrize("path", ["/api/none", "/.well-known/none", "/assets/none"])
+def test_missing_files_are_not_the_app(client_for, path):
+    with client_for(supabase_down) as client:
+        assert client.get(path).status_code == 404
+
+
+def test_files_outside_the_build_are_not_served(client_for):
+    with client_for(supabase_down) as client:
+        assert client.get("/..%2fmain.py").text == "the app"

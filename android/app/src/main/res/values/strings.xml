@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gut Tracker</string>
+    <string name="coming_soon">Gut Tracker is on its way.</string>
+</resources>

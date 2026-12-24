@@ -15,3 +15,7 @@ android {
         versionName = "0.1.$versionCode"
     }
 }
+
+dependencies {
+    implementation("com.google.android.play:app-update:2.1.0")
+}

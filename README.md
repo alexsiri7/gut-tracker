@@ -7,3 +7,70 @@ A private phone web app for logging food, drinks, gut symptoms and weekly measur
 gets gut-tracker from Play internal testing. #15 replaces it with the web app wrapper, keeping
 the package name, the upload key (Doppler `shared`/`stg_gut_tracker`, alias `gut-tracker`) and
 the version code (commit count of main), so installed copies update in place.
+
+## Web app
+
+`web/backend/` (FastAPI) serves the API and the built `web/frontend/` (React, Vite) from one
+Railway service. Supabase holds sign-in, the database and the photos; `supabase/migrations/`
+defines them.
+
+### Data rules
+
+A visitor who is not signed in, or is signed in as someone else, must get no health data from any
+address. Postgres and storage policies enforce that, not the backend, so:
+
+- Every table needs row-level security, a policy on its owner, and an explicit grant to
+  `authenticated`. New tables are closed to the API until a migration grants them.
+- Views run as their creator and skip row-level security unless made with `security_invoker`, and
+  functions in `public` are callable by anyone until revoked.
+- Photos live in the private `photos` bucket at `<user id>/<file name>`. Fetch them with the user's
+  session. Never make public or signed URLs: they work for anyone who has the link.
+- The backend passes the user's own token on to Supabase. It never holds a service-role key.
+- Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`.
+- Releases migrate before they deploy, so a migration must work with the version still running.
+
+### Run and test locally
+
+Needs Node 24 and [uv](https://docs.astral.sh/uv/). The local Supabase stack needs no Docker.
+
+```sh
+npx supabase@3.8.0 start --runtime native
+set -a; eval "$(npx supabase@3.8.0 status --env --output-format text)"; set +a
+
+cd web/backend
+uv run ruff check . && uv run ruff format --check . && uv run pytest
+SUPABASE_URL=$API_URL SUPABASE_PUBLISHABLE_KEY=$PUBLISHABLE_KEY \
+  uv run uvicorn main:create_app --factory --reload
+
+cd web/frontend   # in another terminal
+npm ci
+npm run typecheck && npm test -- --run && npm run build
+npm run dev
+```
+
+Without the stack's variables `test_isolation.py` is skipped locally; in CI it fails instead. Google
+sign-in is not set up on the local stack. Stop the stack with `npx supabase@3.8.0 stop`.
+
+### Release
+
+`.github/workflows/web.yml` checks every change. On main it then releases to staging, runs
+`web/smoke.sh`, and does the same for production. Until both secrets of step 4 exist it only runs
+the checks. To release again, run the workflow by hand.
+
+One-time setup:
+
+1. Create two Supabase projects, staging and production. In each, enable Google and disable email
+   sign-in, and set the Site URL and the allowed redirect to that environment's app address.
+2. Create a Google OAuth web client with both `https://<project ref>.supabase.co/auth/v1/callback`
+   addresses, and give its ID and secret to both Supabase projects.
+3. Create one Railway project with a `web` service and `staging` and `production` environments, and
+   turn off deploy on push.
+4. Create the Doppler project `gut-tracker` with configs `stg` and `prd`, separate from
+   `shared`/`stg_gut_tracker`. Each holds `RAILWAY_TOKEN` (a project token for that environment),
+   `SUPABASE_DB_URL` (session pooler, port 5432), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
+   `APP_URL`. Copy `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` to the Railway environment. Store a
+   service token for each config as the GitHub secrets `DOPPLER_TOKEN_WEB_STG` and
+   `DOPPLER_TOKEN_WEB_PRD`.
+5. Run the workflow by hand and confirm that both smoke tests pass.
+6. Install the app from Chrome on the phone, sign in, see both tabs, and sign out.
+7. Turn off new sign-ups in the production Supabase project.

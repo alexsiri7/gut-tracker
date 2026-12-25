@@ -25,7 +25,6 @@ import androidx.test.uiautomator.Until;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
-import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -45,9 +44,6 @@ public class AndroidAppTest {
     private static final long LOAD_MS = 30_000;
     private static final long TESTER_MS = 180_000;
 
-    @Rule
-    public final ExpectedToFail.Rule expectedToFail = new ExpectedToFail.Rule();
-
     private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
     private final UiDevice phone = UiDevice.getInstance(instrumentation);
     private final Context context = instrumentation.getContext();
@@ -63,8 +59,8 @@ public class AndroidAppTest {
         open(entry);
     }
 
-    @Test
-    @ExpectedToFail(until = "#15 shows the web app in the Android app")
+    // Expected to fail until #15 shows the web app in the Android app.
+    @Test(expected = AssertionError.class)
     public void signingIn() {
         open(drawerEntry());
         UiObject2 signIn = phone.wait(Until.findObject(SIGN_IN), LOAD_MS);
@@ -77,6 +73,7 @@ public class AndroidAppTest {
             "Sign-in did not return to the full-screen app",
             phone.wait(device -> !device.hasObject(ADDRESS_BAR) && !webPage().isEmpty() && !device.hasObject(SIGN_IN), TESTER_MS)
         );
+        assertTrue("Sign-in ended outside the app", isOpen());
         List<String> inApp = settledWebPage();
 
         String webApp = InstrumentationRegistry.getArguments().getString("webApp");
@@ -84,7 +81,7 @@ public class AndroidAppTest {
         context.startActivity(
             new Intent(Intent.ACTION_VIEW, Uri.parse(webApp)).setPackage(CHROME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         );
-        assertTrue("Chrome did not open", phone.wait(Until.hasObject(ADDRESS_BAR), LOAD_MS));
+        if (!phone.wait(Until.hasObject(ADDRESS_BAR), LOAD_MS)) throw new IllegalStateException("Chrome did not open");
         assertEquals("What the browser shows", inApp, settledWebPage());
     }
 

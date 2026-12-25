@@ -25,8 +25,10 @@ cd android
   -Pandroid.testInstrumentationRunnerArguments.webApp=<web app address>
 ```
 
-A scenario marked `@ExpectedToFail` is reported as skipped while it fails. Once it passes, the
-test fails until the marker is removed. Until the web app exists, leave `webApp` out.
+A scenario marked `@Test(expected = AssertionError.class)` is specified but not implemented: its
+test is reported as passed while the scenario fails. Once the scenario works, the test fails until
+`expected` is removed. Remove it too to see why the scenario fails. Until the web app exists, leave
+`webApp` out.
 
 ## Web app
 

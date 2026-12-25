@@ -103,9 +103,7 @@ jobs:
   ready:
     name: Check for the release secrets
     needs: [backend, frontend, image, isolation]
-    # Re-running an old run would roll production back. To release again, run the
-    # workflow by hand, which starts a new run on the current main.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

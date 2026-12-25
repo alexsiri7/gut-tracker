@@ -49,6 +49,8 @@ address. Postgres and storage policies enforce that, not the backend, so:
   session. Never make public or signed URLs: they work for anyone who has the link.
 - The backend passes the user's own token on to Supabase. It never holds a service-role key.
 - Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`.
+- An entry stores its time and the phone's UTC offset then. Its day is derived from both, as in
+  `drinks`. Go by that day, never by the server's date.
 - Releases migrate before they deploy, so a migration must work with the version still running.
 
 ### Run and test locally
@@ -75,9 +77,8 @@ sign-in is not set up on the local stack. Stop the stack with `npx supabase@3.8.
 
 ### Acceptance tests
 
-`web/acceptance/` has one test per scenario of `chat-access`, `food-logging`, `privacy` and `sleep`
-in `openspec/specs/`, one for "Coffee photographed" (`drink-logging`) and one for "Short nights"
-(`suspects`). They use the built app from outside: in a browser as the phone, and over MCP as an
+`web/acceptance/` has one test per scenario of `chat-access`, `drink-logging`, `food-logging`,
+`privacy` and `sleep` in `openspec/specs/`, and one for "Short nights" (`suspects`). They use the built app from outside: in a browser as the phone, and over MCP as an
 assistant. A proxy (`stand_ins.py`) answers the backend's outgoing HTTPS in place of Google and the
 recognition service, so nothing real is called.
 

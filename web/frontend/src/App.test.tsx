@@ -1,5 +1,5 @@
 import { AuthError, type AuthChangeEvent, type Session } from '@supabase/supabase-js'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { App, type Auth } from './App'
 
@@ -22,6 +22,8 @@ function open(path: string, session: Session | null, overrides: Partial<Auth> = 
   window.history.replaceState(null, '', path)
   let notify: (event: AuthChangeEvent, session: Session | null) => void = () => {}
   const auth: Auth = {
+    getSession: async () =>
+      session ? { data: { session }, error: null } : { data: { session: null }, error: null },
     initialize: async () => ({ error: null }),
     onAuthStateChange: (callback: typeof notify) => {
       notify = callback
@@ -38,14 +40,30 @@ function open(path: string, session: Session | null, overrides: Partial<Auth> = 
   render(<App auth={auth} />)
 }
 
-function serverAnswers(answer: () => Promise<Response>) {
+function serverAnswers(answer: (path: string, init: RequestInit) => Promise<Response>) {
   const fetch = vi.fn(answer)
   vi.stubGlobal('fetch', fetch)
   return fetch
 }
 
+const COFFEE = { id: 'c1', kind: 'coffee', had_at: '2026-03-01T08:10:00Z' }
+
+/** Answers every request but the ones to /api/drinks, which get `drinks`. */
+function serverWithDrinks(drinks: (path: string, init: RequestInit) => Response) {
+  return serverAnswers(async (path, init) =>
+    path.startsWith('/api/drinks') ? drinks(path, init) : new Response('{}'),
+  )
+}
+
+async function button(name: string) {
+  const found = await screen.findByRole<HTMLButtonElement>('button', { name })
+  await waitFor(() => expect(found.disabled).toBe(false))
+  return found
+}
+
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -76,10 +94,11 @@ test('a sign-in that cannot start says why', async () => {
 })
 
 test('signed in, both tabs show', async () => {
-  const fetch = serverAnswers(async () => new Response('{}'))
+  const fetch = serverWithDrinks(() => new Response('[]'))
   open('/', SESSION)
   await screen.findByRole('heading', { name: 'Today' })
-  expect(fetch).toHaveBeenCalledWith('/api/me', { headers: { Authorization: 'Bearer token' } })
+  await screen.findByText('Nothing logged yet.')
+  expect(fetch.mock.calls.map(([path]) => path)).toContain('/api/me')
   screen.getByRole('link', { name: 'Suspects' }).click()
   await screen.findByRole('heading', { name: 'Suspects' })
   expect(screen.queryByRole('alert')).toBeNull()
@@ -99,4 +118,55 @@ test.each([
   open('/', SESSION)
   await screen.findByRole('alert')
   screen.getByRole('heading', { name: 'Today' })
+})
+
+test('requests carry the refreshed token, not the one from the start', async () => {
+  const fetch = serverWithDrinks(() => new Response('[]'))
+  const refreshed = { ...SESSION, access_token: 'refreshed' }
+  open('/', SESSION, {
+    getSession: async () => ({ data: { session: refreshed }, error: null }),
+  })
+  await screen.findByText('Nothing logged yet.')
+  for (const [, init] of fetch.mock.calls) {
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer refreshed')
+  }
+})
+
+test('a tap the server refuses says so and does not count', async () => {
+  serverWithDrinks((_path, init) =>
+    init.method === 'POST' ? new Response('', { status: 503 }) : new Response('[]'),
+  )
+  open('/', SESSION)
+  ;(await button('Add coffee')).click()
+  expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
+  expect(screen.getByRole('status', { name: 'Coffees' }).textContent).toBe('0')
+})
+
+test('after a tap whose result cannot be loaded, undo waits for the log', async () => {
+  let down = false
+  serverWithDrinks((_path, init) => {
+    if (init.method === 'POST') down = true
+    else if (down) return new Response('', { status: 503 })
+    return new Response(JSON.stringify([COFFEE]))
+  })
+  open('/', SESSION)
+  ;(await button('Add coffee')).click()
+  const retry = await button('Try again')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Undo coffee' }).disabled).toBe(true)
+  down = false
+  retry.click()
+  await button('Undo coffee')
+})
+
+test('left open past midnight, undo keeps the drink of the day before', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 2, 1, 12) })
+  const fetch = serverWithDrinks((path) =>
+    new Response(JSON.stringify(path.endsWith('=2026-03-01') ? [COFFEE] : [])),
+  )
+  open('/', SESSION)
+  const undo = await button('Undo coffee')
+  vi.setSystemTime(new Date(2026, 2, 2, 7))
+  undo.click()
+  await screen.findByText('Nothing logged yet.')
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')).toEqual([])
 })

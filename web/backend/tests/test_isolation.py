@@ -133,11 +133,37 @@ def wait_until_known(supabase: httpx.Client) -> None:
         time.sleep(0.2)
 
 
-def test_api_refuses_a_session_that_signed_out(supabase, monkeypatch):
+@pytest.fixture
+def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("SUPABASE_URL", os.environ["API_URL"])
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", os.environ["PUBLISHABLE_KEY"])
-    person = sign_up(supabase)
     with TestClient(create_app()) as app:
-        assert app.get("/api/me", headers=person.headers).json()["id"] == person.id
-        supabase.post("/auth/v1/logout", headers=person.headers).raise_for_status()
-        assert app.get("/api/me", headers=person.headers).status_code == 401
+        yield app
+
+
+def test_stranger_cannot_read_add_or_remove_drinks(supabase, app, owner, stranger):
+    def log() -> list[dict[str, str]]:
+        response = app.get("/api/drinks", params={"day": "2026-01-02"}, headers=owner.headers)
+        return response.raise_for_status().json()
+
+    drink = {"kind": "coffee", "had_at": "2026-01-01T23:15:00Z", "utc_offset_minutes": 60}
+    app.post("/api/drinks", json=drink, headers=owner.headers).raise_for_status()
+    before = log()
+    coffee = before[0]["id"]
+
+    read = supabase.get("/rest/v1/drinks", headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    planted = supabase.post(
+        "/rest/v1/drinks", json={**drink, "user_id": owner.id}, headers=stranger
+    )
+    assert planted.is_client_error
+    supabase.delete("/rest/v1/drinks", params={"id": f"eq.{coffee}"}, headers=stranger)
+    app.delete(f"/api/drinks/{coffee}", headers=stranger)
+    assert log() == before
+
+
+def test_api_refuses_a_session_that_signed_out(supabase, app):
+    person = sign_up(supabase)
+    assert app.get("/api/me", headers=person.headers).json()["id"] == person.id
+    supabase.post("/auth/v1/logout", headers=person.headers).raise_for_status()
+    assert app.get("/api/me", headers=person.headers).status_code == 401

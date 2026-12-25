@@ -1,16 +1,20 @@
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Request
+from pydantic import AwareDatetime, BaseModel, Field
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from auth import CurrentUser, User, current_user
+from auth import AccessToken, CurrentUser, User, current_user
 
 HERE = Path(__file__).parent
 
@@ -21,6 +25,60 @@ signed_in = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
 @signed_in.get("/me")
 async def me(user: CurrentUser) -> User:
     return user
+
+
+class NewDrink(BaseModel):
+    kind: Literal["coffee", "water"]
+    had_at: AwareDatetime
+    utc_offset_minutes: Annotated[int, Field(ge=-840, le=840)]
+
+
+class DrinksTable:
+    """The drinks table, asked as the caller, so its policies decide what they reach."""
+
+    def __init__(self, request: Request, token: AccessToken) -> None:
+        self.supabase: httpx.AsyncClient = request.app.state.supabase
+        self.headers = {"Authorization": f"Bearer {token}"}
+
+    async def ask(self, method: str, **options: Any) -> httpx.Response:
+        try:
+            response = await self.supabase.request(
+                method, "/rest/v1/drinks", headers=self.headers, **options
+            )
+        except httpx.RequestError as error:
+            raise HTTPException(503) from error
+        if response.status_code == 401:
+            raise HTTPException(401)
+        if not response.is_success:
+            raise HTTPException(503)
+        return response
+
+
+Drinks = Annotated[DrinksTable, Depends()]
+
+
+@signed_in.get("/drinks")
+async def list_drinks(day: date, drinks: Drinks) -> list[dict[str, str]]:
+    """The drinks of one day of the phone's calendar, newest first."""
+    response = await drinks.ask(
+        "GET",
+        params={
+            "select": "id,kind,had_at",
+            "day": f"eq.{day}",
+            "order": "had_at.desc,id.desc",
+        },
+    )
+    return response.json()
+
+
+@signed_in.post("/drinks", status_code=201, response_class=Response)
+async def add_drink(drink: NewDrink, drinks: Drinks) -> None:
+    await drinks.ask("POST", json=drink.model_dump(mode="json"))
+
+
+@signed_in.delete("/drinks/{drink_id}", status_code=204)
+async def remove_drink(drink_id: UUID, drinks: Drinks) -> None:
+    await drinks.ask("DELETE", params={"id": f"eq.{drink_id}"})
 
 
 class WebApp(StaticFiles):

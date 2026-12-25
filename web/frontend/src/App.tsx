@@ -1,11 +1,15 @@
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router'
+import { Today } from './Today'
 
 export type Auth = Pick<
   SupabaseClient['auth'],
-  'initialize' | 'onAuthStateChange' | 'signInWithOAuth' | 'signOut'
+  'getSession' | 'initialize' | 'onAuthStateChange' | 'signInWithOAuth' | 'signOut'
 >
+
+/** Asks the server as the signed-in user. undefined when no answer came. */
+export type Send = (path: string, init?: RequestInit) => Promise<Response | undefined>
 
 export function App({ auth }: { auth: Auth }) {
   // undefined until the stored session has been read.
@@ -50,18 +54,33 @@ function SignIn(props: { auth: Auth; error?: string; onError: (message?: string)
 function Shell({ auth, session }: { auth: Auth; session: Session }) {
   const [unreachable, setUnreachable] = useState(false)
 
+  const send = useCallback<Send>(
+    async (path, init) => {
+      // The rendered token may have expired while the phone slept; this one is refreshed first.
+      const { data } = await auth.getSession()
+      if (!data.session) return undefined
+      const headers = new Headers(init?.headers)
+      headers.set('Authorization', `Bearer ${data.session.access_token}`)
+      const response = await fetch(path, {
+        ...init,
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      }).catch(() => undefined)
+      if (response?.status === 401) await auth.signOut({ scope: 'local' })
+      if (response?.ok) setUnreachable(false)
+      return response
+    },
+    [auth],
+  )
+
   // Checks once per start that the server still accepts the session.
   useEffect(() => {
     async function check() {
-      const response = await fetch('/api/me', {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      }).catch(() => undefined)
-      if (response?.status === 401) await auth.signOut({ scope: 'local' })
-      else setUnreachable(!response?.ok)
+      const response = await send('/api/me')
+      if (!response?.ok && response?.status !== 401) setUnreachable(true)
     }
     void check()
-    // A refreshed token is the same session, so it needs no new check.
-  }, [auth])
+  }, [send])
 
   return (
     <BrowserRouter>
@@ -76,7 +95,7 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
           <p role="alert">The server cannot be reached. Check your connection and reopen the app.</p>
         )}
         <Routes>
-          <Route path="/" element={<Tab title="Today" empty="Nothing logged yet." />} />
+          <Route path="/" element={<Today send={send} />} />
           <Route path="/suspects" element={<Tab title="Suspects" empty="No suspects yet." />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

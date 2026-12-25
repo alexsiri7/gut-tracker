@@ -12,20 +12,24 @@ class User:
     email: str
 
 
-async def current_user(
-    request: Request,
+async def access_token(
     credentials: Annotated[
         HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
     ],
-) -> User:
-    """Ask Supabase who the caller is, so a session that signed out is refused at once."""
+) -> str:
     if credentials is None:
         raise HTTPException(401)
+    return credentials.credentials
+
+
+AccessToken = Annotated[str, Depends(access_token)]
+
+
+async def current_user(request: Request, token: AccessToken) -> User:
+    """Ask Supabase who the caller is, so a session that signed out is refused at once."""
     supabase: httpx.AsyncClient = request.app.state.supabase
     try:
-        response = await supabase.get(
-            "/auth/v1/user", headers={"Authorization": f"Bearer {credentials.credentials}"}
-        )
+        response = await supabase.get("/auth/v1/user", headers={"Authorization": f"Bearer {token}"})
     except httpx.RequestError as error:
         raise HTTPException(503) from error
     if response.status_code in (401, 403):

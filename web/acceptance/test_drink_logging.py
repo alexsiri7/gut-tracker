@@ -22,3 +22,8 @@ def test_coffee_photographed(phone, recognition, photo):
     expect(phone.coffees).to_have_text("0")
     phone.at(at("20:00", days_ago=1))
     expect(phone.coffees).to_have_text("2")
+
+    phone.edit(phone.entry("Cup of coffee"))
+    phone.remove("Coffee")
+    phone.save()
+    expect(phone.coffees).to_have_text("1")

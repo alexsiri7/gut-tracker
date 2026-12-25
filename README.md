@@ -97,11 +97,14 @@ fails, add `--runxfail`.
 
 The specs leave some things open, which the tests had to choose or leave to the implementation:
 
-- Labels in the app are in `phone.py`; the MCP address, tools and fields are in `assistant.py`. If
-  the app calls something differently, change it there, not in the tests.
+- Labels in the app and the wording of its export are in `phone.py`; the MCP address, tools, fields
+  and values are in `assistant.py`. If the app does something differently, change it there, not in
+  the tests.
 - An entry's time comes from the phone's clock. The tests set that clock to log on earlier days.
 - #8 fills in `Recognition.reply` in `stand_ins.py`, in the format of the service it chooses.
-- #9 fills in `refresh_sleep` in `conftest.py`, with what runs the daily refresh.
+- #9 fills in `refresh_sleep` in `conftest.py`, with what runs the daily refresh. It may refresh the
+  users of other tests too: for them the Google stand-in answers 503, which must not end their
+  connection.
 - Settings the backend needs for those services go in the `address` fixture in `conftest.py`.
 
 ### Release

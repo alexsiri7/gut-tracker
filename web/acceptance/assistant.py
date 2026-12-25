@@ -1,7 +1,7 @@
 """An AI assistant that uses the app's MCP server.
 
-The spec does not say what the tools and their fields are called, so this file chooses. If the app
-calls one differently, change it here, not in the tests.
+The spec does not say where the server is or what its tools, fields and values are called, so this
+file chooses. If the app does it differently, change it here, not in the tests.
 """
 
 import asyncio
@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from enum import StrEnum
 
 import httpx
 from mcp import Client
@@ -18,7 +19,15 @@ from mcp.types import Tool
 
 from phone import Phone, Suspect
 
-NAME = "Test assistant"
+MCP_PATH = "/mcp"
+
+
+class Kind(StrEnum):
+    MEAL = "meal"
+    COFFEE = "coffee"
+    WATER = "water"
+    GUT_CHECK = "gut check"
+    WEEKLY_MEASURES = "weekly measures"
 
 
 class AccessRefused(Exception):
@@ -29,26 +38,35 @@ class AccessRefused(Exception):
 class Entry:
     kind: str
     at: datetime
+    name: str | None = None
+    ratings: tuple[int, int, int] | None = None
+    """Pain, bloating and urgency."""
+    weight: float | None = None
+    waist: float | None = None
 
 
 @dataclass(frozen=True)
 class Log:
     entries: set[Entry]
-    ingredients: dict[str, str]
-    """The status of each ingredient: "present" or "unconfirmed"."""
-    symptoms: dict[date, str]
-    """"rated" or "unrated" for each day."""
-    sleep: dict[date, timedelta | str]
-    """The time asleep in the night that ended each day, or "unknown"."""
+    foods: dict[str, bool]
+    """Whether the user has checked each food."""
+    ingredients: dict[str, bool]
+    """Whether each ingredient is known to be in the meal, not just likely."""
+    rated: dict[date, bool]
+    """Whether each day has a symptom rating."""
+    sleep: dict[date, timedelta | None]
+    """The time asleep in the night that ended each day. None is unknown."""
 
 
 class Assistant:
+    name = "Test assistant"
+
     def __init__(self, address: str) -> None:
-        self._url = f"{address}/mcp"
+        self._url = f"{address}{MCP_PATH}"
         self._consent_urls: queue.Queue[str] = queue.Queue()
         self._approved = False
         self._refused = False
-        self._auth = BrowserAuth(NAME, open_url=self._ask_for_consent)
+        self._auth = BrowserAuth(self.name, open_url=self._ask_for_consent)
 
     def connect(self, phone: Phone) -> None:
         """Ask for access, which the user approves on the phone."""
@@ -85,16 +103,21 @@ class Assistant:
         span = {"first_day": first.isoformat(), "last_day": last.isoformat()}
         log = self._call("read_log", span)
         return Log(
-            entries={
-                Entry(entry["kind"], datetime.fromisoformat(entry["at"]))
+            entries={read_entry(entry) for entry in log["entries"]},
+            foods={
+                food["name"]: {"checked": True, "unchecked": False}[food["status"]]
                 for entry in log["entries"]
+                for food in entry.get("foods", [])
             },
             ingredients={
-                ingredient["name"]: ingredient["status"]
+                ingredient["name"]: {"present": True, "unconfirmed": False}[ingredient["status"]]
                 for entry in log["entries"]
                 for ingredient in entry.get("ingredients", [])
             },
-            symptoms={date.fromisoformat(day["date"]): day["symptoms"] for day in log["days"]},
+            rated={
+                date.fromisoformat(day["date"]): {"rated": True, "unrated": False}[day["symptoms"]]
+                for day in log["days"]
+            },
             sleep={date.fromisoformat(day["date"]): time_asleep(day) for day in log["days"]},
         )
 
@@ -128,6 +151,18 @@ class Assistant:
                 raise
 
 
-def time_asleep(day: dict) -> timedelta | str:
+def read_entry(entry: dict) -> Entry:
+    rated = entry["kind"] == Kind.GUT_CHECK
+    return Entry(
+        kind=entry["kind"],
+        at=datetime.fromisoformat(entry["at"]),
+        name=entry.get("name"),
+        ratings=(entry["pain"], entry["bloating"], entry["urgency"]) if rated else None,
+        weight=entry.get("weight_kg"),
+        waist=entry.get("waist_cm"),
+    )
+
+
+def time_asleep(day: dict) -> timedelta | None:
     sleep = day["sleep"]
-    return sleep if isinstance(sleep, str) else timedelta(minutes=sleep["minutes_asleep"])
+    return None if sleep == "unknown" else timedelta(minutes=sleep["minutes_asleep"])

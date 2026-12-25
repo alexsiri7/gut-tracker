@@ -114,12 +114,26 @@ def test_saved_before_recognition_ends(phone, recognition, photo):
 @pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_edited_before_recognition_ends(phone, recognition, photo):
     recognition.sees(CURRY)
-    recognition.hold()
-    phone.take_photo(photo)
-    phone.add_food("Naan")
-    phone.add_food("Rice")
-    phone.remove("Rice")
 
+    def edit_during_recognition():
+        recognition.hold()
+        phone.take_photo(photo)
+        phone.add_food("Naan")
+        phone.add_food("Rice")
+        phone.remove("Rice")
+
+    edit_during_recognition()
+    phone.save()
+    recognition.finish()
+
+    def saved_edits_kept():
+        expect(phone.entries).to_contain_text("Curry")
+        expect(phone.entries).to_contain_text("Naan")
+        expect(phone.entries).not_to_contain_text("Rice")
+
+    phone.eventually(saved_edits_kept)
+
+    edit_during_recognition()
     recognition.finish()
     expect(phone.listed("Curry")).to_be_visible()
     expect(phone.listed("Naan")).to_be_visible()

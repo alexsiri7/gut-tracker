@@ -6,22 +6,25 @@ import pytest
 from playwright.sync_api import expect
 
 from clock import at
+from phone import SHORT_SLEEP
 from stand_ins import Night
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#9")
+@pytest.mark.xfail(raises=AssertionError, reason="#4 and #9")
 def test_new_night_recorded(phone, google, refresh_sleep):
+    phone.at(at("09:00", days_ago=3))
+    phone.add_coffee()
+    phone.at(at("12:00"))
     phone.connect_google_health()
-    google.nights = [
-        Night(at("23:10", days_ago=1), at("06:55"), timedelta(hours=7, minutes=20)),
-    ]
+    asleep = timedelta(hours=7, minutes=20)
+    google.nights = [Night(at("23:10", days_ago=1), at("06:55"), asleep)]
 
     refresh_sleep()
 
     phone.open_today()
-    expect(phone.sleep).to_have_text("7 h 20 min")
+    phone.expect_sleep(asleep)
     phone.at(at("12:00", days_ago=1))
-    expect(phone.sleep).to_have_text("Unknown")
+    phone.expect_sleep(None)
 
 
 @pytest.mark.xfail(raises=AssertionError, reason="#4 and #9")
@@ -38,7 +41,7 @@ def test_first_connection(phone, google):
 
     for days_ago in (39, 20, 0):
         phone.at(at("12:00", days_ago))
-        expect(phone.sleep).to_have_text(f"7 h {days_ago} min")
+        phone.expect_sleep(timedelta(hours=7, minutes=days_ago))
 
 
 @pytest.mark.xfail(raises=AssertionError, reason="#9")
@@ -64,8 +67,10 @@ def test_connection_expired(phone, google, refresh_sleep, photo):
     phone.log_meal(photo, "Lentil soup")
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#9 and #10")
+@pytest.mark.xfail(raises=AssertionError, reason="#4, #9 and #10")
 def test_tracker_not_worn(phone, google):
+    phone.at(at("09:00", days_ago=3))
+    phone.add_coffee()
     for days_ago in (2, 1):
         phone.at(at("20:00", days_ago))
         phone.rate_symptoms(bloating=2)
@@ -75,7 +80,7 @@ def test_tracker_not_worn(phone, google):
     phone.connect_google_health()
 
     phone.at(at("20:00", days_ago=1))
-    expect(phone.sleep).to_have_text("Unknown")
+    phone.expect_sleep(None)
     phone.open_suspects()
-    short_sleep = phone.read_suspect("Short sleep")
+    short_sleep = phone.read_suspect(SHORT_SLEEP)
     assert (short_sleep.with_it, short_sleep.without_it) == ((1, 1), (0, 0))

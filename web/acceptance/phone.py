@@ -1,7 +1,7 @@
 """The user's phone: the web app, used through what it shows.
 
-The spec does not say what buttons and labels are called, so this file chooses. If the app calls
-one differently, change it here, not in the tests.
+The spec does not say what buttons and labels are called, or how the app and its export word things,
+so this file chooses. If the app does it differently, change it here, not in the tests.
 """
 
 import html
@@ -10,13 +10,14 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from playwright.sync_api import Download, Locator, Page, Route, expect
+from playwright.sync_api import Locator, Page, Route, expect
 
 GOOGLE_CONSENT = re.compile(r"^https://accounts\.google\.com/")
+SHORT_SLEEP = "Short sleep"
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,34 @@ class Suspect:
     with_it: tuple[int, int]
     without_it: tuple[int, int]
     too_few_days: bool
+
+
+@dataclass(frozen=True)
+class Export:
+    """The file for a chat."""
+
+    filename: str
+    text: str
+
+    def read_suspect(self, name: str) -> Suspect:
+        """Reads a line worded as on the Suspects screen, such as "- Onion: 5 of 7 days with, …"."""
+        line = re.search(rf"^\W*{name}\b.*days with.*$", self.text, re.MULTILINE)
+        assert line, f"the export has no suspect {name}"
+        return suspect_in(line[0])
+
+
+def sleep_text(asleep: timedelta) -> str:
+    minutes = asleep // timedelta(minutes=1)
+    return f"{minutes // 60} h {minutes % 60} min"
+
+
+def rating_text(symptom: str, rating: int) -> str:
+    """How the export words a symptom."""
+    return f"{symptom} {rating}"
+
+
+def sign_in_button(page: Page) -> Locator:
+    return page.get_by_role("button", name="Sign in with Google")
 
 
 def tap(control: Locator) -> None:
@@ -39,11 +68,14 @@ def fill(field: Locator, value: str) -> None:
 
 
 class Phone:
-    def __init__(self, page: Page, address: str, user_id: str, email: str) -> None:
+    def __init__(
+        self, page: Page, address: str, user_id: str, email: str, access_token: str
+    ) -> None:
         self.page = page
         self.address = address
         self.user_id = user_id
         self.email = email
+        self.access_token = access_token
         self.google_scopes: list[str] = []
         page.context.route(GOOGLE_CONSENT, self._google_consent)
 
@@ -86,10 +118,10 @@ class Phone:
         """The day's number of coffees."""
         return self.page.get_by_role("status", name="Coffees")
 
-    @property
-    def sleep(self) -> Locator:
-        """The night that ended this day, as "7 h 30 min" or "Unknown"."""
-        return self.page.get_by_role("status", name="Sleep")
+    def expect_sleep(self, asleep: timedelta | None) -> None:
+        """Expect this time asleep in the night that ended this day. None is unknown."""
+        text = "Unknown" if asleep is None else sleep_text(asleep)
+        expect(self.page.get_by_role("status", name="Sleep")).to_have_text(text)
 
     @property
     def reconnect_google_health(self) -> Locator:
@@ -230,12 +262,7 @@ class Phone:
         """Reads "Onion: 5 of 7 days with, 5 of 21 days without", and whether days are too few."""
         suspect = self.suspect(name)
         expect(suspect).to_contain_text(re.compile(r"\d+ of \d+ days with(?!out)"))
-        text = suspect.inner_text()
-        return Suspect(
-            with_it=counts(text, "with(?!out)"),
-            without_it=counts(text, "without"),
-            too_few_days="too few days" in text.lower(),
-        )
+        return suspect_in(suspect.inner_text())
 
     # Settings
 
@@ -285,7 +312,7 @@ class Phone:
         tap(revoke)
         expect(revoke).to_be_hidden()
 
-    def export_for_chat(self, first: date, last: date) -> Download:
+    def export_for_chat(self, first: date, last: date) -> Export:
         self.open_settings()
         fill(self.page.get_by_label("From"), first.isoformat())
         fill(self.page.get_by_label("To", exact=True), last.isoformat())
@@ -293,7 +320,8 @@ class Phone:
         expect(export).to_be_enabled()
         with self.page.expect_download() as download:
             export.click()
-        return download.value
+        file = download.value
+        return Export(file.suggested_filename, Path(file.path()).read_text(encoding="utf-8"))
 
     def delete_everything(self) -> None:
         self.open_settings()
@@ -304,7 +332,15 @@ class Phone:
 
     @property
     def sign_in(self) -> Locator:
-        return self.page.get_by_role("button", name="Sign in with Google")
+        return sign_in_button(self.page)
+
+
+def suspect_in(text: str) -> Suspect:
+    return Suspect(
+        with_it=counts(text, "with(?!out)"),
+        without_it=counts(text, "without"),
+        too_few_days="too few days" in text.lower(),
+    )
 
 
 def counts(text: str, side: str) -> tuple[int, int]:

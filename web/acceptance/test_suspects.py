@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 
 from clock import at
-from phone import Suspect
+from phone import SHORT_SLEEP, Suspect
 from stand_ins import Night
 
 
@@ -26,6 +26,6 @@ def test_short_nights(phone, google):
     phone.open_today()
     phone.open_suspects()
 
-    assert phone.read_suspect("Short sleep") == Suspect(
+    assert phone.read_suspect(SHORT_SLEEP) == Suspect(
         with_it=(5, 5), without_it=(0, 5), too_few_days=False
     )

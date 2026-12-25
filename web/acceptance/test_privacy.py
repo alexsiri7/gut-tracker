@@ -8,10 +8,11 @@ from datetime import timedelta
 import httpx
 import pytest
 from PIL import Image
-from playwright.sync_api import Browser, Request, Response, expect
+from playwright.sync_api import APIRequestContext, APIResponse, Browser, Request, Response, expect
 
+from assistant import MCP_PATH
 from clock import at
-from phone import Phone
+from phone import Phone, sign_in_button
 from stand_ins import Dish, Night
 
 MEAL = "Lentil soup"
@@ -26,12 +27,14 @@ def test_signed_out_visitor(phone, browser: Browser, photo):
     phone.edit(phone.entry(MEAL))
     entry_page = phone.page.url
 
-    for request in addresses:
-        assert not has_health_data(send_again(request, signed_in=False)), request.url
     with browser.new_context() as visitor:
+        for request in addresses:
+            answer = send_again(request, visitor.request)
+            assert answer.ok or answer.status in (401, 403, 404), answer
+            assert not has_health_data(answer), request.url
         page = visitor.new_page()
         page.goto(entry_page)
-        expect(page.get_by_role("button", name="Sign in with Google")).to_be_visible()
+        expect(sign_in_button(page)).to_be_visible()
         expect(page.get_by_text(MEAL)).to_be_hidden()
 
 
@@ -73,9 +76,9 @@ def test_unapproved_connection(address):
     headers = {"Accept": "application/json, text/event-stream"}
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
 
-    response = httpx.post(f"{address}/mcp", json=call, headers=headers)
-
-    assert response.status_code == 401
+    for credentials in ({}, {"Authorization": "Bearer never-issued"}):
+        response = httpx.post(f"{address}{MCP_PATH}", json=call, headers={**headers, **credentials})
+        assert response.status_code == 401
 
 
 @pytest.mark.xfail(raises=AssertionError, reason="#11")
@@ -83,7 +86,7 @@ def test_access_revoked(phone, assistant):
     assistant.connect(phone)
     assert not assistant.is_refused()
 
-    phone.revoke_assistant("Test assistant")
+    phone.revoke_assistant(assistant.name)
 
     assert assistant.is_refused()
 
@@ -97,13 +100,17 @@ def test_disconnected(phone, google, refresh_sleep):
 
     assert_no_more_sleep(google, refresh_sleep)
     phone.open_today()
-    expect(phone.sleep).to_have_text("Unknown")
+    phone.expect_sleep(None)
     # Without the stored access, Google has to ask the user again.
     phone.ask_google_for_sleep()
 
 
 @pytest.mark.xfail(raises=AssertionError, reason="#12")
-def test_data_deleted(phone, google, photo):
+def test_data_deleted(new_phone, google, photo):
+    phone = new_phone()
+    phone.at(at("09:00", days_ago=1))
+    phone.add_water()
+    phone.at(at("12:00"))
     phone.log_meal(photo, MEAL)
     phone.add_coffee()
     phone.rate_symptoms(bloating=2)
@@ -111,16 +118,20 @@ def test_data_deleted(phone, google, photo):
     google.nights = [Night(at("23:30", days_ago=1), at("06:50"), timedelta(hours=7))]
     phone.connect_google_health()
     phone.open_today()
-    expect(phone.sleep).to_have_text("7 h 0 min")
+    phone.expect_sleep(timedelta(hours=7))
     addresses = requests_for_health_data(phone)
 
     phone.delete_everything()
 
+    # Deleting may end the session, and being refused does not show that the data is gone.
+    phone = new_phone(phone.email)
     for request in addresses:
-        assert not has_health_data(send_again(request, signed_in=True)), request.url
-    phone.page.goto(phone.address)
-    expect(phone.nothing_logged.or_(phone.sign_in)).to_be_visible()
-    expect(phone.page.get_by_text("7 h 0 min")).to_be_hidden()
+        answer = send_again(request, phone.page.context.request, phone.access_token)
+        assert answer.ok or answer.status in (403, 404, 410), answer
+        assert not has_health_data(answer), request.url
+    phone.page.wait_for_load_state("networkidle")
+    expect(phone.nothing_logged).to_be_visible()
+    phone.expect_sleep(None)
 
 
 @pytest.mark.xfail(raises=AssertionError, reason="#12")
@@ -154,34 +165,35 @@ def requests_for_health_data(phone: Phone) -> list[Request]:
     found = [r for r in responses if r.url.startswith("http") and has_health_data(r)]
     kinds = {is_image(r) for r in found}
     assert kinds == {True, False}, "expected the photo and the entry among the responses"
-    return [r.request for r in found]
+    requests = [r.request for r in found]
+    for request in requests:
+        answer = send_again(request, phone.page.context.request, phone.access_token)
+        assert has_health_data(answer), f"sending {request.url} again gives {answer}"
+    return requests
 
 
-def has_health_data(response: Response | httpx.Response) -> bool:
-    if not response_ok(response) or "/assets/" in str(response.url):
+def has_health_data(response: Response | APIResponse) -> bool:
+    if not response.ok or "/assets/" in response.url:
         return False
     if is_image(response):
         return True
-    text = response.text if isinstance(response, httpx.Response) else response.text()
+    text = response.text()
     return MEAL in text or WEIGHT in text
 
 
-def response_ok(response: Response | httpx.Response) -> bool:
-    return response.is_success if isinstance(response, httpx.Response) else response.ok
-
-
-def is_image(response: Response | httpx.Response) -> bool:
+def is_image(response: Response | APIResponse) -> bool:
     return response.headers.get("content-type", "").startswith("image/")
 
 
-def send_again(request: Request, *, signed_in: bool) -> httpx.Response:
-    session = () if signed_in else ("authorization", "cookie")
-    connection = ("host", "content-length", "accept-encoding")
-    headers = {k: v for k, v in request.all_headers().items() if k not in session + connection}
-    headers = {k: v for k, v in headers.items() if not k.startswith(":")}
-    return httpx.request(
-        request.method, request.url, headers=headers, content=request.post_data_buffer
-    )
+def send_again(
+    request: Request, sender: APIRequestContext, access_token: str | None = None
+) -> APIResponse:
+    """Repeat a request with the sender's cookies and access token instead of its own."""
+    headers = request.all_headers()
+    headers.pop("cookie", None)
+    if headers.pop("authorization", None) and access_token:
+        headers["authorization"] = f"Bearer {access_token}"
+    return sender.fetch(request, headers=headers)
 
 
 def images_in(body: bytes) -> list[Image.Image]:

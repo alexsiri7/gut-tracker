@@ -113,12 +113,19 @@ def browser() -> Iterator[Browser]:
 
 @pytest.fixture
 def new_phone(browser: Browser, address: str, supabase: httpx.Client) -> Iterator[Callable]:
-    """Makes the phone of a new user, signed in, on the Today screen at noon."""
+    """Makes the phone of a new user, signed in, on the Today screen at noon.
+
+    Given the email of an earlier user, that user signs in again. As with Google sign-in, that makes
+    a new account if theirs is gone.
+    """
     contexts = []
 
-    def make() -> Phone:
-        email = f"{uuid.uuid4()}@example.com"
-        response = supabase.post("/auth/v1/signup", json={"email": email, "password": "password-1"})
+    def make(email: str | None = None) -> Phone:
+        email = email or f"{uuid.uuid4()}@example.com"
+        account = {"email": email, "password": "password-1"}
+        response = supabase.post("/auth/v1/signup", json=account)
+        if response.status_code == 422:  # The account exists.
+            response = supabase.post("/auth/v1/token?grant_type=password", json=account)
         session = response.raise_for_status()
         # Google sign-in needs a real Google account, so the session goes where Supabase keeps it.
         stored = {"name": f"sb-{supabase.base_url.host.split('.')[0]}-auth-token"}
@@ -132,8 +139,13 @@ def new_phone(browser: Browser, address: str, supabase: httpx.Client) -> Iterato
             },
         )
         contexts.append(context)
-        phone = Phone(context.new_page(), address, session.json()["user"]["id"], email)
-        phone.at(at("12:00"))
+        user_id, access_token = session.json()["user"]["id"], session.json()["access_token"]
+        phone = Phone(context.new_page(), address, user_id, email, access_token)
+        try:
+            phone.at(at("12:00"))
+        except AssertionError as error:
+            # This works today, so it must not count as an expected failure.
+            raise RuntimeError("the app does not open on Today for a signed-in user") from error
         return phone
 
     yield make
@@ -170,5 +182,6 @@ def photo(tmp_path_factory: pytest.TempPathFactory) -> Path:
     gps.update({1: "N", 2: (51.0, 30.0, 26.0), 3: "W", 4: (0.0, 7.0, 39.0)})
     path = tmp_path_factory.mktemp("photos") / "meal.jpg"
     image.save(path, exif=exif)
-    assert Image.open(path).getexif().get_ifd(0x8825)
+    if not Image.open(path).getexif().get_ifd(0x8825):
+        raise RuntimeError("the photo does not say where it was taken")
     return path

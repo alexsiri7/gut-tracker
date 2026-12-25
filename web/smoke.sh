@@ -20,7 +20,7 @@ done
 curl -fsS --max-time 30 "$app/api/config" |
   jq -e --arg url "$SUPABASE_URL" --arg key "$SUPABASE_PUBLISHABLE_KEY" \
     '.supabaseUrl == $url and .supabasePublishableKey == $key' >/dev/null ||
-  fail "$app does not use this environment's SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY."
+  fail "$app/api/config does not give this environment's SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY as supabaseUrl and supabasePublishableKey."
 
 status() { curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "$@"; }
 

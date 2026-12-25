@@ -92,7 +92,7 @@ def test_access_revoked(phone, assistant):
     assert assistant.is_refused()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#4 and #9")
+@pytest.mark.xfail(raises=AssertionError, reason="#9")
 def test_disconnected(phone, google, refresh_sleep):
     phone.at(at("09:00", days_ago=1))
     phone.add_coffee()

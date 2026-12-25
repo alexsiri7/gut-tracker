@@ -68,6 +68,18 @@ def test_unreachable_supabase_is_an_outage(client_for):
         assert client.get("/api/me", headers=BEARER).status_code == 503
 
 
+@pytest.mark.parametrize("supabase_status", [403, 500])
+def test_a_drink_supabase_does_not_store_is_not_reported_as_saved(client_for, supabase_status):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return httpx.Response(supabase_status)
+
+    drink = {"kind": "coffee", "had_at": "2026-01-01T08:10:00Z", "utc_offset_minutes": 0}
+    with client_for(supabase) as client:
+        assert client.post("/api/drinks", json=drink, headers=BEARER).status_code == 503
+
+
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])
 def test_pages_get_the_app(client_for, page):
     with client_for(supabase_down) as client:

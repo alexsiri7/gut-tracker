@@ -121,6 +121,11 @@ class Phone:
         """The day's number of coffees."""
         return self.page.get_by_role("status", name="Coffees")
 
+    @property
+    def water(self) -> Locator:
+        """The day's litres of water."""
+        return self.page.get_by_role("status", name="Water")
+
     def expect_sleep(self, asleep: timedelta | None) -> None:
         """Expect this time asleep in the night that ended this day. None is unknown."""
         text = "Unknown" if asleep is None else sleep_text(asleep)
@@ -137,6 +142,18 @@ class Phone:
     def add_water(self) -> None:
         with self._one_more_entry():
             tap(self.page.get_by_role("button", name="Add water"))
+
+    def undo_coffee(self) -> None:
+        self._undo("Undo coffee")
+
+    def undo_water(self) -> None:
+        self._undo("Undo water")
+
+    def _undo(self, label: str) -> None:
+        button = self.page.get_by_role("button", name=label)
+        tap(button)
+        # It is disabled until the log shows the result.
+        expect(button).to_be_enabled()
 
     def rate_symptoms(self, *, bloating: int) -> None:
         with self._one_more_entry():

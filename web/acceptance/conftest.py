@@ -5,6 +5,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -22,6 +23,7 @@ FRONTEND = WEB / "frontend/dist"
 START_APP = """
 import sys
 from pathlib import Path
+from zoneinfo import ZoneInfo
 import uvicorn
 from main import create_app
 uvicorn.run(create_app(Path(sys.argv[1])), port=int(sys.argv[2]), log_level="warning")
@@ -120,7 +122,7 @@ def new_phone(browser: Browser, address: str, supabase: httpx.Client) -> Iterato
     """
     contexts = []
 
-    def make(email: str | None = None) -> Phone:
+    def make(email: str | None = None, time_zone: ZoneInfo = TIME_ZONE) -> Phone:
         email = email or f"{uuid.uuid4()}@example.com"
         account = {"email": email, "password": "password-1"}
         response = supabase.post("/auth/v1/signup", json=account)
@@ -132,7 +134,7 @@ def new_phone(browser: Browser, address: str, supabase: httpx.Client) -> Iterato
         stored["value"] = session.text
         context = browser.new_context(
             locale="en-GB",
-            timezone_id=str(TIME_ZONE),
+            timezone_id=str(time_zone),
             storage_state={
                 "cookies": [],
                 "origins": [{"origin": address, "localStorage": [stored]}],

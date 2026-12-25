@@ -10,7 +10,7 @@ from phone import SHORT_SLEEP
 from stand_ins import Night
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#4 and #9")
+@pytest.mark.xfail(raises=AssertionError, reason="#9")
 def test_new_night_recorded(phone, google, refresh_sleep):
     phone.at(at("09:00", days_ago=3))
     phone.add_coffee()
@@ -27,7 +27,7 @@ def test_new_night_recorded(phone, google, refresh_sleep):
     phone.expect_sleep(None)
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#4 and #9")
+@pytest.mark.xfail(raises=AssertionError, reason="#9")
 def test_first_connection(phone, google):
     phone.at(at("09:00", days_ago=40))
     phone.add_coffee()
@@ -52,7 +52,7 @@ def test_consent_shown(phone):
     assert health == ["https://www.googleapis.com/auth/googlehealth.sleep.readonly"]
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#4 to #7 and #9")
+@pytest.mark.xfail(raises=AssertionError, reason="#5 to #7 and #9")
 def test_connection_expired(phone, google, refresh_sleep, photo):
     phone.at(at("09:00", days_ago=1))
     phone.add_coffee()
@@ -70,7 +70,7 @@ def test_connection_expired(phone, google, refresh_sleep, photo):
     phone.log_meal(photo, "Lentil soup")
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#4, #9 and #10")
+@pytest.mark.xfail(raises=AssertionError, reason="#9 and #10")
 def test_tracker_not_worn(phone, google):
     phone.at(at("09:00", days_ago=3))
     phone.add_coffee()

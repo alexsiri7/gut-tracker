@@ -42,6 +42,11 @@ button {
   cursor: pointer;
 }
 
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 h1 {
   margin: 0;
   font-size: 1.5rem;
@@ -68,10 +73,44 @@ main {
   margin: 0;
 }
 
-.welcome button {
+.welcome button,
+.counter .add {
   min-height: 48px;
   color: var(--on-accent);
   background: var(--accent);
+}
+
+.counters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.counter {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.counter h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.counter output {
+  min-height: 3rem;
+  font-size: 2rem;
+}
+
+.counter button {
+  padding: 0 0.5rem;
+}
+
+.entry {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
 }
 
 [role='alert'] {

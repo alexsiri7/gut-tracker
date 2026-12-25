@@ -1,5 +1,5 @@
 import { AuthError, type AuthChangeEvent, type Session } from '@supabase/supabase-js'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { App, type Auth } from './App'
 
@@ -48,11 +48,12 @@ function serverAnswers(answer: (path: string, init: RequestInit) => Promise<Resp
 
 const COFFEE = { id: 'c1', kind: 'coffee', had_at: '2026-03-01T08:10:00Z' }
 
-/** Answers every request but the ones to /api/drinks, which get `drinks`. */
+/** Answers the requests to /api/drinks with `drinks`, and has no meals. */
 function serverWithDrinks(drinks: (path: string, init: RequestInit) => Response) {
-  return serverAnswers(async (path, init) =>
-    path.startsWith('/api/drinks') ? drinks(path, init) : new Response('{}'),
-  )
+  return serverAnswers(async (path, init) => {
+    if (path.startsWith('/api/drinks')) return drinks(path, init)
+    return new Response(path.startsWith('/api/meals') ? '[]' : '{}')
+  })
 }
 
 async function button(name: string) {
@@ -169,4 +170,41 @@ test('left open past midnight, undo keeps the drink of the day before', async ()
   undo.click()
   await screen.findByText('Nothing logged yet.')
   expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')).toEqual([])
+})
+
+test('a corrected meal keeps its time and offset, and survives a save the server refuses', async () => {
+  const meal = {
+    id: 'm1',
+    name: 'Soup',
+    foods: ['Leek'],
+    ingredients: ['Onion'],
+    eaten_at: '2026-01-01T23:15:42Z',
+    // No phone is ever at this offset, so it cannot be the one that runs this test.
+    utc_offset_minutes: 61,
+  }
+  const saves: unknown[] = []
+  serverAnswers(async (path, init) => {
+    if (init.method === 'PUT') {
+      saves.push([path, JSON.parse(String(init.body))])
+      return new Response(null, { status: saves.length === 1 ? 503 : 204 })
+    }
+    if (path === '/api/meals/m1') return new Response(JSON.stringify(meal))
+    if (path === '/api/meals/m1/photo') return new Response('', { status: 404 })
+    return new Response(path === '/api/me' ? '{}' : '[]')
+  })
+  open('/meals/m1', SESSION)
+  const food = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Add food' })
+  fireEvent.change(food, { target: { value: 'Bread' } })
+  ;(await button('Save')).click()
+  expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
+  expect(food.value).toBe('Bread')
+  ;(await button('Save')).click()
+  await screen.findByRole('heading', { name: 'Today' })
+  const { id: _id, ...details } = { ...meal, foods: ['Leek', 'Bread'] }
+  expect(saves).toEqual([
+    ['/api/meals/m1', details],
+    ['/api/meals/m1', details],
+  ])
+  // It counts on 2 January 2026, which Today does not list.
+  expect(screen.getByRole('link', { name: 'Edit' }).getAttribute('href')).toBe('/meals/m1')
 })

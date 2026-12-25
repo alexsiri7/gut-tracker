@@ -21,7 +21,6 @@ WEIGHT = "83.7"
 IMAGE_STARTS = re.compile(rb"\xff\xd8\xff|\x89PNG\r\n|RIFF....WEBP", re.DOTALL)
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#7")
 def test_signed_out_visitor(phone, browser: Browser, photo):
     phone.log_meal(photo, MEAL)
     addresses = requests_for_health_data(phone)

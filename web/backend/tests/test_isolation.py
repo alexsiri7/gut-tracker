@@ -162,6 +162,42 @@ def test_stranger_cannot_read_add_or_remove_drinks(supabase, app, owner, strange
     assert log() == before
 
 
+def test_stranger_cannot_read_add_or_replace_meals(supabase, app, stranger):
+    owner = sign_up(supabase)
+    meal_id = str(uuid.uuid4())
+    address = f"/api/meals/{meal_id}"
+    meal = {
+        "name": "Soup",
+        "foods": ["Leek soup"],
+        "ingredients": ["Onion"],
+        "eaten_at": "2026-01-01T23:15:00Z",
+        "utc_offset_minutes": 60,
+    }
+
+    def log() -> list[dict]:
+        response = app.get("/api/meals", params={"day": "2026-01-02"}, headers=owner.headers)
+        return response.raise_for_status().json()
+
+    # A save whose answer got lost is repeated.
+    for _ in range(2):
+        app.put(f"{address}/photo", content=IMAGE, headers=owner.headers).raise_for_status()
+        app.put(address, json=meal, headers=owner.headers).raise_for_status()
+    assert log() == [{"id": meal_id, **meal}]
+    assert app.get(f"{address}/photo", headers=owner.headers).content == IMAGE
+
+    assert app.get(address, headers=stranger).status_code in (401, 404)
+    assert app.get(f"{address}/photo", headers=stranger).status_code in (401, 404)
+    assert app.put(address, json={**meal, "name": "Mine"}, headers=stranger).is_error
+    read = supabase.get("/rest/v1/meals", headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    planted = {**meal, "id": str(uuid.uuid4()), "user_id": owner.id}
+    assert supabase.post("/rest/v1/meals", json=planted, headers=stranger).is_client_error
+    supabase.patch(
+        "/rest/v1/meals", params={"id": f"eq.{meal_id}"}, json={"name": "Mine"}, headers=stranger
+    )
+    assert log() == [{"id": meal_id, **meal}]
+
+
 def test_api_refuses_a_session_that_signed_out(supabase, app):
     person = sign_up(supabase)
     assert app.get("/api/me", headers=person.headers).json()["id"] == person.id

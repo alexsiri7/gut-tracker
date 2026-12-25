@@ -1,6 +1,7 @@
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router'
+import { EditMeal, NewMeal } from './Meal'
 import { Today } from './Today'
 
 export type Auth = Pick<
@@ -53,6 +54,8 @@ function SignIn(props: { auth: Auth; error?: string; onError: (message?: string)
 
 function Shell({ auth, session }: { auth: Auth; session: Session }) {
   const [unreachable, setUnreachable] = useState(false)
+  // Picked on Today, for the form of a new meal.
+  const [photo, setPhoto] = useState<File>()
 
   const send = useCallback<Send>(
     async (path, init) => {
@@ -95,7 +98,12 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
           <p role="alert">The server cannot be reached. Check your connection and reopen the app.</p>
         )}
         <Routes>
-          <Route path="/" element={<Today send={send} />} />
+          <Route path="/" element={<Today send={send} onPhoto={setPhoto} />} />
+          <Route
+            path="/meals/new"
+            element={photo ? <NewMeal send={send} photo={photo} /> : <Navigate to="/" replace />}
+          />
+          <Route path="/meals/:id" element={<EditMeal send={send} />} />
           <Route path="/suspects" element={<Tab title="Suspects" empty="No suspects yet." />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

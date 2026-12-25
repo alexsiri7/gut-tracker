@@ -1,0 +1,4 @@
+{
+  "supabaseUrl": "https://supabase.test",
+  "supabasePublishableKey": "publishable"
+}

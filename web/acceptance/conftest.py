@@ -1,0 +1,187 @@
+import os
+import socket
+import subprocess
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+from PIL import Image
+from playwright.sync_api import Browser, expect, sync_playwright
+
+from assistant import Assistant
+from clock import TIME_ZONE, at
+from phone import Phone
+from stand_ins import Google, Internet, Recognition
+
+WEB = Path(__file__).parents[1]
+BACKEND = WEB / "backend"
+FRONTEND = WEB / "frontend/dist"
+START_APP = """
+import sys
+from pathlib import Path
+import uvicorn
+from main import create_app
+uvicorn.run(create_app(Path(sys.argv[1])), port=int(sys.argv[2]), log_level="warning")
+"""
+
+expect.set_options(timeout=5_000)
+
+
+@pytest.fixture(scope="session")
+def supabase() -> Iterator[httpx.Client]:
+    """The local Supabase stack (see README.md)."""
+    headers = {"apikey": os.environ["PUBLISHABLE_KEY"]}
+    with httpx.Client(base_url=os.environ["API_URL"], headers=headers, timeout=60) as client:
+        yield client
+
+
+@pytest.fixture(scope="session")
+def all_internet(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Internet]:
+    internet = Internet(tmp_path_factory.mktemp("internet"))
+    yield internet
+    internet.close()
+
+
+@pytest.fixture(autouse=True)
+def internet(all_internet: Internet) -> Iterator[Internet]:
+    yield all_internet
+    errors = all_internet.errors
+    all_internet.reset()
+    if errors:
+        raise ExceptionGroup("a stand-in failed", errors)
+
+
+@pytest.fixture
+def google(internet: Internet) -> Google:
+    return internet.google
+
+
+@pytest.fixture
+def recognition(internet: Internet) -> Recognition:
+    return internet.recognition
+
+
+@pytest.fixture(scope="session")
+def address(all_internet: Internet) -> Iterator[str]:
+    """The app, as its image runs it. What it needs to know of outside services goes in here."""
+    if not FRONTEND.is_dir():
+        pytest.exit("Build the frontend first: npm run build in web/frontend", returncode=1)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    environment = {
+        **os.environ,
+        "SUPABASE_URL": os.environ["API_URL"],
+        "SUPABASE_PUBLISHABLE_KEY": os.environ["PUBLISHABLE_KEY"],
+        "HTTPS_PROXY": all_internet.address,
+        "SSL_CERT_FILE": str(all_internet.certificate),
+    }
+    app = subprocess.Popen(
+        [BACKEND / ".venv/bin/python", "-c", START_APP, FRONTEND, str(port)],
+        cwd=BACKEND,
+        env=environment,
+    )
+    address = f"http://127.0.0.1:{port}"
+    try:
+        wait_until_up(app, address)
+        yield address
+    finally:
+        app.terminate()
+        app.wait()
+
+
+def wait_until_up(app: subprocess.Popen, address: str) -> None:
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            httpx.get(f"{address}/healthz").raise_for_status()
+            return
+        except httpx.HTTPError:
+            if app.poll() is not None or time.monotonic() > deadline:
+                raise
+            time.sleep(0.1)
+
+
+@pytest.fixture(scope="session")
+def browser() -> Iterator[Browser]:
+    with sync_playwright() as playwright, playwright.chromium.launch() as browser:
+        yield browser
+
+
+@pytest.fixture
+def new_phone(browser: Browser, address: str, supabase: httpx.Client) -> Iterator[Callable]:
+    """Makes the phone of a new user, signed in, on the Today screen at noon.
+
+    Given the email of an earlier user, that user signs in again. As with Google sign-in, that makes
+    a new account if theirs is gone.
+    """
+    contexts = []
+
+    def make(email: str | None = None) -> Phone:
+        email = email or f"{uuid.uuid4()}@example.com"
+        account = {"email": email, "password": "password-1"}
+        response = supabase.post("/auth/v1/signup", json=account)
+        if response.status_code == 422:  # The account exists.
+            response = supabase.post("/auth/v1/token?grant_type=password", json=account)
+        session = response.raise_for_status()
+        # Google sign-in needs a real Google account, so the session goes where Supabase keeps it.
+        stored = {"name": f"sb-{supabase.base_url.host.split('.')[0]}-auth-token"}
+        stored["value"] = session.text
+        context = browser.new_context(
+            locale="en-GB",
+            timezone_id=str(TIME_ZONE),
+            storage_state={
+                "cookies": [],
+                "origins": [{"origin": address, "localStorage": [stored]}],
+            },
+        )
+        contexts.append(context)
+        user_id, access_token = session.json()["user"]["id"], session.json()["access_token"]
+        phone = Phone(context.new_page(), address, user_id, email, access_token)
+        try:
+            phone.at(at("12:00"))
+        except AssertionError as error:
+            # This works today, so it must not count as an expected failure.
+            raise RuntimeError("the app does not open on Today for a signed-in user") from error
+        return phone
+
+    yield make
+    for context in contexts:
+        context.close()
+
+
+@pytest.fixture
+def phone(new_phone: Callable[[], Phone]) -> Phone:
+    return new_phone()
+
+
+@pytest.fixture
+def assistant(address: str) -> Assistant:
+    return Assistant(address)
+
+
+@pytest.fixture
+def refresh_sleep() -> Callable[[], None]:
+    """Runs the app's daily sleep refresh to its end, without the user opening the app."""
+
+    def refresh() -> None:
+        raise NotImplementedError("#9 decides what runs the refresh: start that here")
+
+    return refresh
+
+
+@pytest.fixture(scope="session")
+def photo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A photo as a phone takes it, with the place in its EXIF data."""
+    image = Image.effect_noise((640, 480), 60).convert("RGB")
+    exif = image.getexif()
+    gps = exif.get_ifd(0x8825)
+    gps.update({1: "N", 2: (51.0, 30.0, 26.0), 3: "W", 4: (0.0, 7.0, 39.0)})
+    path = tmp_path_factory.mktemp("photos") / "meal.jpg"
+    image.save(path, exif=exif)
+    if not Image.open(path).getexif().get_ifd(0x8825):
+        raise RuntimeError("the photo does not say where it was taken")
+    return path

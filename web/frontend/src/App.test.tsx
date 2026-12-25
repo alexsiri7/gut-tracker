@@ -1,4 +1,4 @@
-import type { AuthChangeEvent, Session } from '@supabase/supabase-js'
+import { AuthError, type AuthChangeEvent, type Session } from '@supabase/supabase-js'
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { App, type Auth } from './App'
@@ -18,7 +18,7 @@ const SESSION: Session = {
   },
 }
 
-function open(path: string, session: Session | null) {
+function open(path: string, session: Session | null, overrides: Partial<Auth> = {}) {
   window.history.replaceState(null, '', path)
   let notify: (event: AuthChangeEvent, session: Session | null) => void = () => {}
   const auth: Auth = {
@@ -33,6 +33,7 @@ function open(path: string, session: Session | null) {
       notify('SIGNED_OUT', null)
       return { error: null }
     },
+    ...overrides,
   }
   render(<App auth={auth} />)
 }
@@ -54,6 +55,24 @@ test.each(['/', '/suspects'])('signed out, %s shows only sign-in', async (path) 
   await screen.findByRole('button', { name: 'Sign in with Google' })
   expect(screen.queryByRole('navigation')).toBeNull()
   expect(fetch).not.toHaveBeenCalled()
+})
+
+test('a sign-in sent back with an error says why', async () => {
+  open('/', null, { initialize: async () => ({ error: new AuthError('refused') }) })
+  expect((await screen.findByRole('alert')).textContent).toContain('refused')
+})
+
+test('a sign-in that cannot start says why', async () => {
+  open('/', null, {
+    signInWithOAuth: async () => ({
+      data: { provider: 'google', url: null },
+      error: new AuthError('unavailable'),
+    }),
+  })
+  const button = await screen.findByRole('button', { name: 'Sign in with Google' })
+  expect(screen.queryByRole('alert')).toBeNull()
+  button.click()
+  expect((await screen.findByRole('alert')).textContent).toContain('unavailable')
 })
 
 test('signed in, both tabs show', async () => {

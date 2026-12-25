@@ -5,6 +5,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 import psycopg
@@ -160,6 +161,63 @@ def test_stranger_cannot_read_add_or_remove_drinks(supabase, app, owner, strange
     supabase.delete("/rest/v1/drinks", params={"id": f"eq.{coffee}"}, headers=stranger)
     app.delete(f"/api/drinks/{coffee}", headers=stranger)
     assert log() == before
+
+
+def check_ins(app: TestClient, person: Person) -> list[dict[str, Any]]:
+    response = app.get("/api/weekly-measures", headers=person.headers)
+    return response.raise_for_status().json()
+
+
+def save_check_in(
+    app: TestClient, person: Person, measured_at: str, weight: float | None, waist: float | None
+) -> None:
+    check_in = {
+        "weight_kg": weight,
+        "waist_cm": waist,
+        "measured_at": measured_at,
+        "utc_offset_minutes": 60,
+    }
+    app.put("/api/weekly-measures", json=check_in, headers=person.headers).raise_for_status()
+
+
+def test_stranger_cannot_read_or_change_weekly_measures(supabase, app, owner, stranger):
+    save_check_in(app, owner, "2026-03-04T08:00:00Z", 83.7, 94)
+    before = check_ins(app, owner)
+    assert [check_in["weight_kg"] for check_in in before] == [83.7]
+
+    table = "/rest/v1/weekly_measures"
+    read = supabase.get(table, headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    # One in a new week, and one that would replace the owner's.
+    for measured_at in ("2026-03-11T08:00:00Z", "2026-03-04T09:00:00Z"):
+        planted = supabase.post(
+            table,
+            json={
+                "user_id": owner.id,
+                "weight_kg": 50,
+                "measured_at": measured_at,
+                "utc_offset_minutes": 60,
+            },
+            headers={**stranger, "Prefer": "resolution=merge-duplicates"},
+        )
+        assert planted.is_client_error
+    supabase.patch(
+        table, params={"user_id": f"eq.{owner.id}"}, json={"weight_kg": 50}, headers=stranger
+    )
+    assert check_ins(app, owner) == before
+
+
+def test_a_week_keeps_its_last_check_in(supabase, app):
+    person = sign_up(supabase)
+    save_check_in(app, person, "2026-03-02T08:00:00Z", 83.7, 94)
+    # Sunday 23:30 and Monday 00:30 on the phone.
+    save_check_in(app, person, "2026-03-08T22:30:00Z", 82.9, None)
+    save_check_in(app, person, "2026-03-08T23:30:00Z", 82.5, 93.5)
+    saved = [(c["week"], c["day"], c["weight_kg"], c["waist_cm"]) for c in check_ins(app, person)]
+    assert saved == [
+        ("2026-03-09", "2026-03-09", 82.5, 93.5),
+        ("2026-03-02", "2026-03-08", 82.9, None),
+    ]
 
 
 def test_api_refuses_a_session_that_signed_out(supabase, app):

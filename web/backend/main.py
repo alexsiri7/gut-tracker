@@ -2,6 +2,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -27,23 +28,28 @@ async def me(user: CurrentUser) -> User:
     return user
 
 
+UtcOffsetMinutes = Annotated[int, Field(ge=-840, le=840)]
+
+
 class NewDrink(BaseModel):
     kind: Literal["coffee", "water"]
     had_at: AwareDatetime
-    utc_offset_minutes: Annotated[int, Field(ge=-840, le=840)]
+    utc_offset_minutes: UtcOffsetMinutes
 
 
-class DrinksTable:
-    """The drinks table, asked as the caller, so its policies decide what they reach."""
+class Database:
+    """The tables, asked as the caller, so their policies decide what they reach."""
 
     def __init__(self, request: Request, token: AccessToken) -> None:
         self.supabase: httpx.AsyncClient = request.app.state.supabase
         self.headers = {"Authorization": f"Bearer {token}"}
 
-    async def ask(self, method: str, **options: Any) -> httpx.Response:
+    async def ask(
+        self, method: str, table: str, headers: dict[str, str] | None = None, **options: Any
+    ) -> httpx.Response:
         try:
             response = await self.supabase.request(
-                method, "/rest/v1/drinks", headers=self.headers, **options
+                method, f"/rest/v1/{table}", headers={**(headers or {}), **self.headers}, **options
             )
         except httpx.RequestError as error:
             raise HTTPException(503) from error
@@ -54,14 +60,15 @@ class DrinksTable:
         return response
 
 
-Drinks = Annotated[DrinksTable, Depends()]
+Db = Annotated[Database, Depends()]
 
 
 @signed_in.get("/drinks")
-async def list_drinks(day: date, drinks: Drinks) -> list[dict[str, str]]:
+async def list_drinks(day: date, db: Db) -> list[dict[str, str]]:
     """The drinks of one day of the phone's calendar, newest first."""
-    response = await drinks.ask(
+    response = await db.ask(
         "GET",
+        "drinks",
         params={
             "select": "id,kind,had_at",
             "day": f"eq.{day}",
@@ -72,13 +79,52 @@ async def list_drinks(day: date, drinks: Drinks) -> list[dict[str, str]]:
 
 
 @signed_in.post("/drinks", status_code=201, response_class=Response)
-async def add_drink(drink: NewDrink, drinks: Drinks) -> None:
-    await drinks.ask("POST", json=drink.model_dump(mode="json"))
+async def add_drink(drink: NewDrink, db: Db) -> None:
+    await db.ask("POST", "drinks", json=drink.model_dump(mode="json"))
 
 
 @signed_in.delete("/drinks/{drink_id}", status_code=204)
-async def remove_drink(drink_id: UUID, drinks: Drinks) -> None:
-    await drinks.ask("DELETE", params={"id": f"eq.{drink_id}"})
+async def remove_drink(drink_id: UUID, db: Db) -> None:
+    await db.ask("DELETE", "drinks", params={"id": f"eq.{drink_id}"})
+
+
+class NewCheckIn(BaseModel):
+    """A weekly check-in. None is a measure that was skipped."""
+
+    weight_kg: Annotated[Decimal, Field(ge=20, le=400, decimal_places=1)] | None
+    waist_cm: Annotated[Decimal, Field(ge=30, le=300, decimal_places=1)] | None
+    measured_at: AwareDatetime
+    utc_offset_minutes: UtcOffsetMinutes
+
+
+class CheckIn(BaseModel):
+    week: date
+    day: date
+    weight_kg: float | None
+    waist_cm: float | None
+    measured_at: AwareDatetime
+
+
+@signed_in.get("/weekly-measures")
+async def list_check_ins(db: Db) -> list[CheckIn]:
+    """Every weekly check-in, newest first."""
+    response = await db.ask(
+        "GET",
+        "weekly_measures",
+        params={"select": "week,day,weight_kg,waist_cm,measured_at", "order": "week.desc"},
+    )
+    return response.json()
+
+
+@signed_in.put("/weekly-measures", status_code=204)
+async def save_check_in(check_in: NewCheckIn, db: Db) -> None:
+    """Replaces the check-in of the same week, if there is one."""
+    await db.ask(
+        "POST",
+        "weekly_measures",
+        headers={"Prefer": "resolution=merge-duplicates"},
+        json=check_in.model_dump(mode="json"),
+    )
 
 
 class WebApp(StaticFiles):

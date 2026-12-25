@@ -163,12 +163,42 @@ class Phone:
                 tap(ratings.get_by_role("radio", name=str(rating)))
             self.save()
 
-    def record_measures(self, *, weight: str, waist: str) -> None:
+    @property
+    def check_in_due(self) -> Locator:
+        return self.page.get_by_role("link", name="Weekly check-in due")
+
+    def open_check_in(self) -> None:
+        tap(self.page.get_by_role("link", name="Weekly check-in"))
+        expect(self.page.get_by_role("heading", name="Weekly check-in")).to_be_visible()
+
+    def record_measures(self, *, weight: str, waist: str | None) -> None:
+        """A waist of None is skipped."""
         with self._one_more_entry():
-            tap(self.page.get_by_role("link", name="Weekly check-in"))
-            fill(self.page.get_by_role("spinbutton", name="Weight"), weight)
-            fill(self.page.get_by_role("spinbutton", name="Waist"), waist)
+            self.open_check_in()
+            fill(self.weight, weight)
+            if waist is None:
+                tap(self.page.get_by_role("button", name="Skip waist"))
+            else:
+                fill(self.waist, waist)
             self.save()
+
+    # The weekly check-in
+
+    @property
+    def weight(self) -> Locator:
+        return self.page.get_by_role("spinbutton", name="Weight")
+
+    @property
+    def waist(self) -> Locator:
+        return self.page.get_by_role("spinbutton", name="Waist")
+
+    def trend(self, measure: str) -> Locator:
+        """The line of a measure, whose label lists its dates and values."""
+        return self.page.get_by_role("img", name=measure)
+
+    @property
+    def gp_suggestion(self) -> Locator:
+        return self.page.get_by_text("contact a GP")
 
     def log_meal(
         self,

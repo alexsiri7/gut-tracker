@@ -2,6 +2,7 @@ import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router'
 import { Today } from './Today'
+import { WeeklyCheckIn } from './WeeklyCheckIn'
 
 export type Auth = Pick<
   SupabaseClient['auth'],
@@ -97,6 +98,7 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
         <Routes>
           <Route path="/" element={<Today send={send} />} />
           <Route path="/suspects" element={<Tab title="Suspects" empty="No suspects yet." />} />
+          <Route path="/weekly-check-in" element={<WeeklyCheckIn send={send} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

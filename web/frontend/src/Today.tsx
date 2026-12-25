@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import type { Send } from './App'
+import { localDay } from './days'
+import { getList } from './getList'
+import { GpSuggestion } from './WeeklyCheckIn'
+import { type CheckIn, checkInText, dayOfMarkedLoss, isDue } from './weeklyMeasures'
 
 type Kind = 'coffee' | 'water'
 type Drink = { id: string; kind: Kind; had_at: string }
-/** The drinks of one day, newest first. */
-type Log = { day: string; drinks: Drink[] }
+/** The drinks of one day and the check-ins of every week, both newest first. */
+type Log = { day: string; drinks: Drink[]; checkIns: CheckIn[] }
 
 const NAMES: Record<Kind, string> = { coffee: 'Coffee', water: 'Water' }
 const GLASS_LITRES = 0.25
@@ -19,13 +24,14 @@ export function Today({ send }: { send: Send }) {
   const load = useCallback(async () => {
     const thisLoad = ++latestLoad.current
     const day = localDay(new Date())
-    const response = await send(`/api/drinks?day=${day}`)
-    const drinks: Drink[] | undefined = response?.ok
-      ? await response.json().catch(() => undefined)
-      : undefined
+    const [drinks, checkIns] = await Promise.all([
+      getList<Drink>(send, `/api/drinks?day=${day}`),
+      getList<CheckIn>(send, '/api/weekly-measures'),
+    ])
     if (thisLoad !== latestLoad.current) return
-    setLoadFailed(!drinks)
-    if (drinks) setLog({ day, drinks })
+    const loaded = drinks && checkIns && { day, drinks, checkIns }
+    setLoadFailed(!loaded)
+    if (loaded) setLog(loaded)
     else setLog((shown) => (shown?.day === day ? shown : undefined))
   }, [send])
 
@@ -72,6 +78,8 @@ export function Today({ send }: { send: Send }) {
   const glasses = count('water')
   // After a failed load the log may lack the last change, so undo could remove the wrong drink.
   const disabled = !log || loadFailed || changing
+  const entries = log && newestFirst(log)
+  const checkInDue = log && isDue(log.checkIns, log.day)
 
   return (
     <>
@@ -100,6 +108,10 @@ export function Today({ send }: { send: Send }) {
           </button>
         </section>
       </div>
+      <Link className={checkInDue ? 'button due' : 'button'} to="/weekly-check-in">
+        {checkInDue ? 'Weekly check-in due' : 'Weekly check-in'}
+      </Link>
+      {log && dayOfMarkedLoss(log.checkIns) === log.day && <GpSuggestion />}
       {unconfirmed && (
         <p role="alert">The server did not confirm that. Check the log, then try again.</p>
       )}
@@ -111,12 +123,12 @@ export function Today({ send }: { send: Send }) {
           </button>
         </>
       )}
-      {log?.drinks.length === 0 && <p>Nothing logged yet.</p>}
-      {log?.drinks.map((drink) => (
-        <article key={drink.id} className="entry">
-          <span>{NAMES[drink.kind]}</span>
-          <time dateTime={drink.had_at}>
-            {new Date(drink.had_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+      {entries?.length === 0 && <p>Nothing logged yet.</p>}
+      {entries?.map(({ id, time, text }) => (
+        <article key={id} className="entry">
+          <span>{text}</span>
+          <time dateTime={time}>
+            {new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </time>
         </article>
       ))}
@@ -124,9 +136,15 @@ export function Today({ send }: { send: Send }) {
   )
 }
 
-/** The phone's calendar date, as YYYY-MM-DD. */
-function localDay(time: Date): string {
-  const month = String(time.getMonth() + 1).padStart(2, '0')
-  const date = String(time.getDate()).padStart(2, '0')
-  return `${time.getFullYear()}-${month}-${date}`
+function newestFirst({ day, drinks, checkIns }: Log) {
+  return [
+    ...drinks.map((drink) => ({ id: drink.id, time: drink.had_at, text: NAMES[drink.kind] })),
+    ...checkIns
+      .filter((checkIn) => checkIn.day === day)
+      .map((checkIn) => ({
+        id: checkIn.week,
+        time: checkIn.measured_at,
+        text: checkInText(checkIn),
+      })),
+  ].sort((a, b) => Date.parse(b.time) - Date.parse(a.time))
 }

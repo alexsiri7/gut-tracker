@@ -2,6 +2,7 @@ import { AuthError, type AuthChangeEvent, type Session } from '@supabase/supabas
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { App, type Auth } from './App'
+import { type CheckIn, dayOfMarkedLoss } from './weeklyMeasures'
 
 const SESSION: Session = {
   access_token: 'token',
@@ -48,11 +49,12 @@ function serverAnswers(answer: (path: string, init: RequestInit) => Promise<Resp
 
 const COFFEE = { id: 'c1', kind: 'coffee', had_at: '2026-03-01T08:10:00Z' }
 
-/** Answers every request but the ones to /api/drinks, which get `drinks`. */
+/** Answers the requests to /api/drinks with `drinks`, and has no weekly check-ins. */
 function serverWithDrinks(drinks: (path: string, init: RequestInit) => Response) {
-  return serverAnswers(async (path, init) =>
-    path.startsWith('/api/drinks') ? drinks(path, init) : new Response('{}'),
-  )
+  return serverAnswers(async (path, init) => {
+    if (path.startsWith('/api/drinks')) return drinks(path, init)
+    return new Response(path === '/api/weekly-measures' ? '[]' : '{}')
+  })
 }
 
 async function button(name: string) {
@@ -169,4 +171,39 @@ test('left open past midnight, undo keeps the drink of the day before', async ()
   undo.click()
   await screen.findByText('Nothing logged yet.')
   expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')).toEqual([])
+})
+
+function checkIn(week: string, weight: number | null, waist: number | null): CheckIn {
+  return {
+    week,
+    day: week,
+    weight_kg: weight,
+    waist_cm: waist,
+    measured_at: `${week}T08:00:00Z`,
+  }
+}
+
+test('a measure skipped this week stays blank, also after a save the server refuses', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 2, 11, 12) })
+  const saved = [checkIn('2026-03-09', 83.7, null), checkIn('2026-03-02', 84, 94)]
+  const fetch = serverAnswers(async (path, init) => {
+    if (init.method === 'PUT') return new Response('', { status: 503 })
+    return new Response(JSON.stringify(path === '/api/weekly-measures' ? saved : {}))
+  })
+  open('/weekly-check-in', SESSION)
+  const weight = await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Weight (kg)' })
+  const waist = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Waist (cm)' })
+  expect([weight.value, waist.value]).toEqual(['83.7', ''])
+  ;(await button('Lower weight')).click()
+  ;(await button('Save')).click()
+  expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
+  expect([weight.value, waist.value]).toEqual(['83.6', ''])
+  const put = fetch.mock.calls.find(([, init]) => init.method === 'PUT')
+  expect(JSON.parse(String(put?.[1].body))).toMatchObject({ weight_kg: 83.6, waist_cm: null })
+})
+
+test('a marked loss counts from the weights of the last six months', () => {
+  const now = checkIn('2026-09-07', 79.8, null)
+  expect(dayOfMarkedLoss([now, checkIn('2026-03-09', 84, null)])).toBe('2026-09-07')
+  expect(dayOfMarkedLoss([now, checkIn('2026-03-02', 84, null)])).toBeUndefined()
 })

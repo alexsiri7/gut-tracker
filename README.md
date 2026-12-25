@@ -104,7 +104,7 @@ The specs leave some things open, which the tests had to choose or leave to the 
 - #8 fills in `Recognition.reply` in `stand_ins.py`, in the format of the service it chooses.
 - #9 fills in `refresh_sleep` in `conftest.py`, with what runs the daily refresh. It may refresh the
   users of other tests too: for them the Google stand-in answers 503, which must not end their
-  connection.
+  connection or stop the refresh.
 - Settings the backend needs for those services go in the `address` fixture in `conftest.py`.
 
 ### Release

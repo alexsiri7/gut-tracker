@@ -18,6 +18,9 @@ from playwright.sync_api import Locator, Page, Route, expect
 
 GOOGLE_CONSENT = re.compile(r"^https://accounts\.google\.com/")
 SHORT_SLEEP = "Short sleep"
+# How the export words a drink.
+COFFEE = "Coffee"
+WATER = "Water"
 
 
 @dataclass(frozen=True)
@@ -48,9 +51,9 @@ def sleep_text(asleep: timedelta) -> str:
     return f"{minutes // 60} h {minutes % 60} min"
 
 
-def rating_text(symptom: str, rating: int) -> str:
-    """How the export words a symptom."""
-    return f"{symptom} {rating}"
+def bloating_text(rating: int) -> str:
+    """How the export words a rating."""
+    return f"Bloating {rating}"
 
 
 def sign_in_button(page: Page) -> Locator:

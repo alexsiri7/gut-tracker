@@ -54,6 +54,9 @@ def test_consent_shown(phone):
 
 @pytest.mark.xfail(raises=AssertionError, reason="#4 to #7 and #9")
 def test_connection_expired(phone, google, refresh_sleep, photo):
+    phone.at(at("09:00", days_ago=1))
+    phone.add_coffee()
+    phone.at(at("12:00"))
     phone.connect_google_health()
     google.refuses_access = True
     refresh_sleep()

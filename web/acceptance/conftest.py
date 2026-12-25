@@ -165,7 +165,7 @@ def assistant(address: str) -> Assistant:
 
 @pytest.fixture
 def refresh_sleep() -> Callable[[], None]:
-    """Runs the app's daily sleep refresh now, without the user opening the app."""
+    """Runs the app's daily sleep refresh to its end, without the user opening the app."""
 
     def refresh() -> None:
         raise NotImplementedError("#9 decides what runs the refresh: start that here")

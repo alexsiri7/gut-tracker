@@ -3,6 +3,7 @@
 import base64
 import io
 import re
+from collections.abc import Callable
 from datetime import timedelta
 
 import httpx
@@ -13,7 +14,7 @@ from playwright.sync_api import APIRequestContext, APIResponse, Browser, Request
 from assistant import MCP_PATH
 from clock import at
 from phone import Phone, sign_in_button
-from stand_ins import Dish, Night
+from stand_ins import Dish, Google, Night
 
 MEAL = "Lentil soup"
 WEIGHT = "83.7"
@@ -30,7 +31,7 @@ def test_signed_out_visitor(phone, browser: Browser, photo):
     with browser.new_context() as visitor:
         for request in addresses:
             answer = send_again(request, visitor.request)
-            assert answer.ok or answer.status in (401, 403, 404), answer
+            assert answer.ok or status_meant(answer) in (401, 403, 404), answer
             assert not has_health_data(answer), request.url
         page = visitor.new_page()
         page.goto(entry_page)
@@ -91,14 +92,18 @@ def test_access_revoked(phone, assistant):
     assert assistant.is_refused()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#9")
+@pytest.mark.xfail(raises=AssertionError, reason="#4 and #9")
 def test_disconnected(phone, google, refresh_sleep):
-    google.nights = [Night(at("23:30", days_ago=2), at("06:50", days_ago=1), timedelta(hours=7))]
+    phone.at(at("09:00", days_ago=1))
+    phone.add_coffee()
+    phone.at(at("12:00"))
     phone.connect_google_health()
+    assert asks_for_sleep(google, refresh_sleep)
 
     phone.disconnect_google_health()
 
-    assert_no_more_sleep(google, refresh_sleep)
+    google.nights = [Night(at("23:30", days_ago=1), at("06:50"), timedelta(hours=7))]
+    assert not asks_for_sleep(google, refresh_sleep)
     phone.open_today()
     phone.expect_sleep(None)
     # Without the stored access, Google has to ask the user again.
@@ -127,7 +132,7 @@ def test_data_deleted(new_phone, google, photo):
     phone = new_phone(phone.email)
     for request in addresses:
         answer = send_again(request, phone.page.context.request, phone.access_token)
-        assert answer.ok or answer.status in (403, 404, 410), answer
+        assert answer.ok or status_meant(answer) in (403, 404, 410), answer
         assert not has_health_data(answer), request.url
     phone.page.wait_for_load_state("networkidle")
     expect(phone.nothing_logged).to_be_visible()
@@ -135,22 +140,31 @@ def test_data_deleted(new_phone, google, photo):
 
 
 @pytest.mark.xfail(raises=AssertionError, reason="#12")
-def test_connections_after_deletion(phone, assistant, google, refresh_sleep):
+def test_connections_after_deletion(new_phone, assistant, google, refresh_sleep):
+    phone = new_phone()
+    phone.at(at("09:00", days_ago=1))
+    phone.add_coffee()
+    phone.at(at("12:00"))
     phone.connect_google_health()
+    assert asks_for_sleep(google, refresh_sleep)
     assistant.connect(phone)
     assert not assistant.is_refused()
 
     phone.delete_everything()
 
-    assert_no_more_sleep(google, refresh_sleep)
+    # Without a log entry there is no sleep to import, whether or not the access is gone.
+    phone = new_phone(phone.email)
+    phone.at(at("09:00", days_ago=1))
+    phone.add_coffee()
+    assert not asks_for_sleep(google, refresh_sleep)
     assert assistant.is_refused()
 
 
-def assert_no_more_sleep(google, refresh_sleep) -> None:
-    google.nights.append(Night(at("23:30", days_ago=1), at("06:50"), timedelta(hours=7)))
+def asks_for_sleep(google: Google, refresh_sleep: Callable[[], None]) -> bool:
+    """Whether the daily refresh asks Google for the sleep of this test's user."""
     google.sleep_requests = 0
     refresh_sleep()
-    assert google.sleep_requests == 0
+    return google.sleep_requests > 0
 
 
 def requests_for_health_data(phone: Phone) -> list[Request]:
@@ -183,6 +197,15 @@ def has_health_data(response: Response | APIResponse) -> bool:
 
 def is_image(response: Response | APIResponse) -> bool:
     return response.headers.get("content-type", "").startswith("image/")
+
+
+def status_meant(refusal: APIResponse) -> int:
+    """Supabase Storage refuses with status 400 and gives the actual status in the body."""
+    if refusal.status == 400:
+        stated = re.search(r'"statusCode":\s*"?(\d{3})\b', refusal.text())
+        if stated:
+            return int(stated[1])
+    return refusal.status
 
 
 def send_again(

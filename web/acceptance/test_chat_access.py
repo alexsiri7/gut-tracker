@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from assistant import Entry, Kind
 from clock import TODAY, at, day
-from phone import rating_text, sleep_text
+from phone import COFFEE, WATER, bloating_text, sleep_text
 from stand_ins import Dish, Night
 
 
@@ -128,9 +128,9 @@ def test_last_four_weeks_exported(phone, google, photo):
     assert Path(export.filename).suffix in (".txt", ".md")
     for expected in (
         *("13:20", "Lentil soup", "Onion"),
-        *("21:05", rating_text("Bloating", 2)),
-        *("08:10", "Coffee"),
-        *("10:25", "Water"),
+        *("21:05", bloating_text(2)),
+        *("08:10", COFFEE),
+        *("10:25", WATER),
         *("07:45", "83.7", "94.5"),
         *("18:45", "Mushroom risotto"),
         sleep_text(asleep),

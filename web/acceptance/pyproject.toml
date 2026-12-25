@@ -1,0 +1,25 @@
+[project]
+name = "gut-tracker-acceptance"
+version = "0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "httpx",
+    "mcp",
+    "pillow",
+    "playwright",
+    "pytest",
+    "pytest-xdist>=3.9.0",
+    "ruff",
+    "trustme",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+# A scenario that starts to work fails its test until its marker is removed.
+xfail_strict = true
+
+[tool.ruff]
+line-length = 100

@@ -82,6 +82,9 @@ class Night:
 
 
 # https://developers.google.com/health/data-types/sleep: sleep is filtered by its end only.
+# It gives at most this many sessions at once.
+PAGE = 25
+NOT_FOUND = {"error": {"code": 404, "status": "NOT_FOUND"}}
 BOUND = re.compile(r'sleep\.interval\.(civil_)?end_time\s*(>=|<)\s*"([^"]+)"')
 
 
@@ -116,15 +119,20 @@ class Google:
             self.sleep_requests += 1
             if self.refuses_access:
                 return Reply(401, {"error": {"code": 401, "status": "UNAUTHENTICATED"}})
-            return self._sleep(parse_qs(url.query).get("filter", [""])[0])
-        return Reply(404, {"error": {"code": 404, "status": "NOT_FOUND"}})
+            return self._sleep(**{name: values[0] for name, values in parse_qs(url.query).items()})
+        return Reply(404, NOT_FOUND)
 
-    def _sleep(self, condition: str) -> Reply:
-        if re.sub(r"\s+AND\s+|\s+", "", BOUND.sub("", condition)):
+    def _sleep(self, filter: str = "", pageSize: str = "25", pageToken: str = "0") -> Reply:
+        if re.sub(r"\s+AND\s+|\s+", "", BOUND.sub("", filter)):
             return Reply(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT"}})
-        bounds = BOUND.findall(condition)
+        bounds = BOUND.findall(filter)
         nights = [night for night in self.nights if all(within(night, *bound) for bound in bounds)]
-        return Reply(200, {"dataPoints": [data_point(night) for night in nights]})
+        start = int(pageToken)
+        end = start + min(int(pageSize), PAGE)
+        page = {"dataPoints": [data_point(night) for night in nights[start:end]]}
+        if end < len(nights):
+            page["nextPageToken"] = str(end)
+        return Reply(200, page)
 
 
 def within(night: Night, civil: str, comparison: str, value: str) -> bool:

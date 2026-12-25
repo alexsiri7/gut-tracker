@@ -162,6 +162,71 @@ def test_stranger_cannot_read_add_or_remove_drinks(supabase, app, owner, strange
     assert log() == before
 
 
+def test_stranger_cannot_reach_a_google_health_connection(supabase, app, owner, stranger):
+    """Neither the access to Google Health nor the nights imported with it."""
+
+    def rows(table: str) -> list[dict]:
+        response = supabase.get(f"/rest/v1/{table}", headers=owner.headers)
+        return response.raise_for_status().json()
+
+    night = {
+        "interval": {
+            "startTime": "2026-01-01T23:00:00Z",
+            "startUtcOffset": "0s",
+            "endTime": "2026-01-02T07:00:00Z",
+            "endUtcOffset": "0s",
+        },
+        "metadata": {"mainSleep": True},
+        "summary": {"minutesAsleep": "440"},
+    }
+    points = {"data_points": [{"sleep": night}]}
+    token = {"refresh_token": "google-token"}
+    merge = {"Prefer": "resolution=merge-duplicates"}
+    supabase.post(
+        "/rest/v1/google_health", json=token, headers={**owner.headers, **merge}
+    ).raise_for_status()
+    supabase.post("/rest/v1/rpc/record_sleep", json=points, headers=owner.headers)
+    before = rows("google_health"), rows("nights")
+    assert [len(found) for found in before] == [1, 1]
+
+    of_owner = {"user_id": f"eq.{owner.id}"}
+    changes = {"google_health": {"refused": True}, "nights": {"minutes_asleep": 1}}
+    for table, change in changes.items():
+        address = f"/rest/v1/{table}"
+        read = supabase.get(address, headers=stranger)
+        assert read.status_code == 401 or read.json() == []
+        planted = supabase.post(
+            address, json={**rows(table)[0], **change}, headers={**stranger, **merge}
+        )
+        assert planted.is_client_error
+        supabase.patch(address, params=of_owner, json=change, headers=stranger)
+        supabase.delete(address, params=of_owner, headers=stranger)
+    for name, arguments in {"record_sleep": points, "sleep_import_start": {}}.items():
+        call = supabase.post(
+            f"/rest/v1/rpc/{name}", json={**arguments, "owner": owner.id}, headers=stranger
+        )
+        assert call.is_client_error or call.json() is None
+    app.delete("/api/google-health", headers=stranger)
+    assert (rows("google_health"), rows("nights")) == before
+
+
+def test_connection_state_does_not_show_the_google_token(supabase, app):
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    state = app.get("/api/google-health", headers=person.headers)
+    assert state.json()["connected"] is True
+    assert "google-token" not in state.text
+
+
+@pytest.mark.parametrize("role", ["anon", "authenticated"])
+def test_the_refresh_of_all_users_is_closed_to_the_api(role):
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        reachable = db.execute("select has_schema_privilege(%s, 'private', 'usage')", (role,))
+        assert reachable.fetchone() == (False,)
+
+
 def test_api_refuses_a_session_that_signed_out(supabase, app):
     person = sign_up(supabase)
     assert app.get("/api/me", headers=person.headers).json()["id"] == person.id

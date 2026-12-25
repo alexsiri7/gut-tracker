@@ -299,6 +299,9 @@ class Phone:
 
     def connect_google_health(self) -> None:
         self.ask_google_for_sleep()
+        self.allow_google_health()
+
+    def allow_google_health(self) -> None:
         tap(self.page.get_by_role("link", name="Allow"))
         expect(self._disconnect_button).to_be_visible()
 

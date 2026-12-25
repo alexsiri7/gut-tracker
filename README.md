@@ -51,6 +51,10 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`.
 - An entry stores its time and the phone's UTC offset then. Its day is derived from both, as in
   `drinks`. Go by that day, never by the server's date.
+- The table of a new kind of log entry goes into `sleep_import_start`: sleep is imported from the
+  first entry of any kind.
+- Only Postgres acts without a user: `pg_cron` runs `private.refresh_sleep` every hour, which asks
+  Google for the sleep of everyone connected. Failures are warnings in the Postgres log.
 - Releases migrate before they deploy, so a migration must work with the version still running.
 
 ### Run and test locally
@@ -73,7 +77,8 @@ npm run dev
 ```
 
 Without the stack's variables `test_isolation.py` is skipped locally; in CI it fails instead. Google
-sign-in is not set up on the local stack. Stop the stack with `npx supabase@3.8.0 stop`.
+sign-in is not set up on the local stack. The app offers to connect Google Health only when the
+backend has `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET`. Stop the stack with `npx supabase@3.8.0 stop`.
 
 ### Acceptance tests
 
@@ -103,9 +108,9 @@ The specs leave some things open, which the tests had to choose or leave to the 
   the tests.
 - An entry's time comes from the phone's clock. The tests set that clock to log on earlier days.
 - #8 fills in `Recognition.reply` in `stand_ins.py`, in the format of the service it chooses.
-- #9 fills in `refresh_sleep` in `conftest.py`, with what runs the daily refresh. It may refresh the
-  users of other tests too: for them the Google stand-in answers 503, which must not end their
-  connection or stop the refresh.
+- `refresh_sleep` in `conftest.py` runs what `pg_cron` runs every hour, with the database's requests
+  sent to the stand-ins. It refreshes the users of other tests too: for them the Google stand-in
+  answers 503, which must not end their connection or stop the refresh.
 - Settings the backend needs for those services go in the `address` fixture in `conftest.py`.
 
 ### Release
@@ -133,3 +138,15 @@ One-time setup:
 5. Run the workflow by hand and confirm that both smoke tests pass.
 6. Install the app from Chrome on the phone, sign in, see both tabs, and sign out.
 7. Turn off new sign-ups in the production Supabase project.
+8. For sleep, do this once for staging and once for production:
+   1. Create a Google Cloud project for nothing else, since disconnecting ends all access a user gave
+      to the project. Enable the Google Health API. Set the consent screen to External, add only the
+      scope `https://www.googleapis.com/auth/googlehealth.sleep.readonly`, and publish it to "In
+      production": in "Testing", access ends after 7 days. It can stay unverified for up to 100 users.
+   2. Create an OAuth client of type Web with the redirect `<APP_URL>/settings`. Keep its ID and
+      secret in Doppler as `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET`, and copy both
+      to the Railway environment.
+   3. In the Supabase SQL editor, run `select vault.create_secret('<ID>', 'google_health_client_id')`
+      and `select vault.create_secret('<secret>', 'google_health_client_secret')`. The hourly refresh
+      does nothing without them.
+   4. On the phone, connect Google Health in Settings.

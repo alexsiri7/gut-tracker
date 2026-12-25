@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
+import psycopg
 import pytest
 from PIL import Image
 from playwright.sync_api import Browser, expect, sync_playwright
@@ -15,7 +17,7 @@ from playwright.sync_api import Browser, expect, sync_playwright
 from assistant import Assistant
 from clock import TIME_ZONE, at
 from phone import Phone
-from stand_ins import Google, Internet, Recognition
+from stand_ins import NOT_FOUND, Google, Internet, Recognition
 
 WEB = Path(__file__).parents[1]
 BACKEND = WEB / "backend"
@@ -78,6 +80,8 @@ def address(all_internet: Internet) -> Iterator[str]:
         **os.environ,
         "SUPABASE_URL": os.environ["API_URL"],
         "SUPABASE_PUBLISHABLE_KEY": os.environ["PUBLISHABLE_KEY"],
+        "GOOGLE_HEALTH_CLIENT_ID": "id",
+        "GOOGLE_HEALTH_CLIENT_SECRET": "secret",
         "HTTPS_PROXY": all_internet.address,
         "SSL_CERT_FILE": str(all_internet.certificate),
     }
@@ -166,11 +170,22 @@ def assistant(address: str) -> Assistant:
 
 
 @pytest.fixture
-def refresh_sleep() -> Callable[[], None]:
-    """Runs the app's daily sleep refresh to its end, without the user opening the app."""
+def refresh_sleep(all_internet: Internet) -> Callable[[], None]:
+    """Runs the app's hourly sleep refresh to its end, without the user opening the app."""
 
     def refresh() -> None:
-        raise NotImplementedError("#9 decides what runs the refresh: start that here")
+        with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
+            # Version 1.6 of the extension ignores `set http.curlopt_proxy`.
+            db.execute(
+                "select extensions.http_set_curlopt('CURLOPT_PROXY', %s),"
+                " extensions.http_set_curlopt('CURLOPT_CAINFO', %s)",
+                (all_internet.address, str(all_internet.certificate)),
+            )
+            unknown = "https://health.googleapis.com/none"
+            query = "select content from extensions.http_get(%s)"
+            if db.execute(query, (unknown,)).fetchone() != (json.dumps(NOT_FOUND),):
+                raise RuntimeError("the refresh would call the real Google")
+            db.execute("call private.refresh_sleep('id', 'secret')")
 
     return refresh
 

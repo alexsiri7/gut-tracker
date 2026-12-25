@@ -1,0 +1,11 @@
+/** The phone's calendar date, as YYYY-MM-DD. */
+export function localDay(time: Date): string {
+  const month = String(time.getMonth() + 1).padStart(2, '0')
+  const date = String(time.getDate()).padStart(2, '0')
+  return `${time.getFullYear()}-${month}-${date}`
+}
+
+/** A time of day, worded for the phone. */
+export function clockText(time: string): string {
+  return new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}

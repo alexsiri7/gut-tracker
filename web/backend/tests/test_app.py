@@ -80,6 +80,26 @@ def test_a_drink_supabase_does_not_store_is_not_reported_as_saved(client_for, su
         assert client.post("/api/drinks", json=drink, headers=BEARER).status_code == 503
 
 
+def test_a_code_google_refuses_is_not_reported_as_connected(client_for, monkeypatch):
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_ID", "id")
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_SECRET", "secret")
+    stored = []
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        stored.append(request.url)
+        return httpx.Response(201)
+
+    consent = {"code": "used", "redirect_uri": "https://app.test/settings"}
+    with client_for(internet) as client:
+        response = client.post("/api/google-health", json=consent, headers=BEARER)
+    assert response.status_code == 502
+    assert stored == []
+
+
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])
 def test_pages_get_the_app(client_for, page):
     with client_for(supabase_down) as client:

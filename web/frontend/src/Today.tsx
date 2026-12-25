@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { Send } from './App'
+import { clockText, localDay } from './days'
+import { getList } from './getList'
+import { Sleep } from './Sleep'
+import { useLoadWhenShown } from './useLoadWhenShown'
 
 type Kind = 'coffee' | 'water'
 type Drink = { id: string; kind: Kind; had_at: string }
@@ -19,24 +23,13 @@ export function Today({ send }: { send: Send }) {
   const load = useCallback(async () => {
     const thisLoad = ++latestLoad.current
     const day = localDay(new Date())
-    const response = await send(`/api/drinks?day=${day}`)
-    const drinks: Drink[] | undefined = response?.ok
-      ? await response.json().catch(() => undefined)
-      : undefined
+    const drinks = await getList<Drink>(send, `/api/drinks?day=${day}`)
     if (thisLoad !== latestLoad.current) return
     setLoadFailed(!drinks)
     if (drinks) setLog({ day, drinks })
     else setLog((shown) => (shown?.day === day ? shown : undefined))
   }, [send])
-
-  useEffect(() => {
-    function loadIfVisible() {
-      if (document.visibilityState === 'visible') void load()
-    }
-    void load()
-    document.addEventListener('visibilitychange', loadIfVisible)
-    return () => document.removeEventListener('visibilitychange', loadIfVisible)
-  }, [load])
+  useLoadWhenShown(load)
 
   async function change(path: string, init: RequestInit) {
     setChanging(true)
@@ -111,22 +104,14 @@ export function Today({ send }: { send: Send }) {
           </button>
         </>
       )}
+      <Sleep send={send} />
       {log?.drinks.length === 0 && <p>Nothing logged yet.</p>}
       {log?.drinks.map((drink) => (
         <article key={drink.id} className="entry">
           <span>{NAMES[drink.kind]}</span>
-          <time dateTime={drink.had_at}>
-            {new Date(drink.had_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-          </time>
+          <time dateTime={drink.had_at}>{clockText(drink.had_at)}</time>
         </article>
       ))}
     </>
   )
-}
-
-/** The phone's calendar date, as YYYY-MM-DD. */
-function localDay(time: Date): string {
-  const month = String(time.getMonth() + 1).padStart(2, '0')
-  const date = String(time.getDate()).padStart(2, '0')
-  return `${time.getFullYear()}-${month}-${date}`
 }

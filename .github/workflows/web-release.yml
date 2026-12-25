@@ -17,9 +17,6 @@ permissions:
 jobs:
   release:
     name: Release
-    # Re-running any part of an old run would roll the environment back. To release again,
-    # run web.yml by hand, which starts a new run on the current main.
-    if: github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ${{ inputs.environment }}
@@ -27,6 +24,13 @@ jobs:
       # The commit alone would not tell a new release of it from the one already serving.
       RELEASE: ${{ github.sha }}-${{ github.run_id }}
     steps:
+      # Re-running any part of an old run would roll the environment back. This must fail:
+      # a skipped job counts as a success.
+      - name: Refuse a re-run
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::A re-run releases nothing. To release main, run the Web workflow by hand."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

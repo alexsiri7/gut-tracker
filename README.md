@@ -78,7 +78,8 @@ sign-in is not set up on the local stack. Stop the stack with `npx supabase@3.8.
 `.github/workflows/web.yml` checks changes to `web/`, `supabase/` and the files that build and
 release them. On main it then releases to staging, runs `web/smoke.sh`, and does the same for
 production. Until both secrets of step 4 exist it only runs the checks. To release again, run the
-workflow by hand: re-running an earlier run repeats its checks but releases nothing.
+workflow by hand: re-running an earlier run can repeat its checks, but its release job fails
+without releasing anything.
 
 One-time setup:
 
@@ -91,9 +92,9 @@ One-time setup:
 4. Create the Doppler project `gut-tracker` with configs `stg` and `prd`, separate from
    `shared`/`stg_gut_tracker`. Each holds `RAILWAY_TOKEN` (a project token for that environment),
    `SUPABASE_DB_URL` (session pooler, port 5432), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
-   `APP_URL`; keep the Google client secret of step 2 there too. Copy `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` to the Railway environment. Store a
-   service token for each config as the GitHub secrets `DOPPLER_TOKEN_WEB_STG` and
-   `DOPPLER_TOKEN_WEB_PRD`.
+   `APP_URL`; keep the Google client secret of step 2 there too. Copy `SUPABASE_URL` and
+   `SUPABASE_PUBLISHABLE_KEY` to the Railway environment. Store a service token for each config as
+   the GitHub secrets `DOPPLER_TOKEN_WEB_STG` and `DOPPLER_TOKEN_WEB_PRD`.
 5. Run the workflow by hand and confirm that both smoke tests pass.
 6. Install the app from Chrome on the phone, sign in, see both tabs, and sign out.
 7. Turn off new sign-ups in the production Supabase project.

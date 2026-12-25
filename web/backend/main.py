@@ -27,23 +27,26 @@ async def me(user: CurrentUser) -> User:
     return user
 
 
+UtcOffsetMinutes = Annotated[int, Field(ge=-840, le=840)]
+
+
 class NewDrink(BaseModel):
     kind: Literal["coffee", "water"]
     had_at: AwareDatetime
-    utc_offset_minutes: Annotated[int, Field(ge=-840, le=840)]
+    utc_offset_minutes: UtcOffsetMinutes
 
 
-class DrinksTable:
-    """The drinks table, asked as the caller, so its policies decide what they reach."""
+class Database:
+    """The tables, asked as the caller, so their policies decide what they reach."""
 
     def __init__(self, request: Request, token: AccessToken) -> None:
         self.supabase: httpx.AsyncClient = request.app.state.supabase
         self.headers = {"Authorization": f"Bearer {token}"}
 
-    async def ask(self, method: str, **options: Any) -> httpx.Response:
+    async def ask(self, method: str, table: str, **options: Any) -> httpx.Response:
         try:
             response = await self.supabase.request(
-                method, "/rest/v1/drinks", headers=self.headers, **options
+                method, f"/rest/v1/{table}", headers=self.headers, **options
             )
         except httpx.RequestError as error:
             raise HTTPException(503) from error
@@ -54,14 +57,15 @@ class DrinksTable:
         return response
 
 
-Drinks = Annotated[DrinksTable, Depends()]
+Db = Annotated[Database, Depends()]
 
 
 @signed_in.get("/drinks")
-async def list_drinks(day: date, drinks: Drinks) -> list[dict[str, str]]:
+async def list_drinks(day: date, db: Db) -> list[dict[str, str]]:
     """The drinks of one day of the phone's calendar, newest first."""
-    response = await drinks.ask(
+    response = await db.ask(
         "GET",
+        "drinks",
         params={
             "select": "id,kind,had_at",
             "day": f"eq.{day}",
@@ -72,13 +76,55 @@ async def list_drinks(day: date, drinks: Drinks) -> list[dict[str, str]]:
 
 
 @signed_in.post("/drinks", status_code=201, response_class=Response)
-async def add_drink(drink: NewDrink, drinks: Drinks) -> None:
-    await drinks.ask("POST", json=drink.model_dump(mode="json"))
+async def add_drink(drink: NewDrink, db: Db) -> None:
+    await db.ask("POST", "drinks", json=drink.model_dump(mode="json"))
 
 
 @signed_in.delete("/drinks/{drink_id}", status_code=204)
-async def remove_drink(drink_id: UUID, drinks: Drinks) -> None:
-    await drinks.ask("DELETE", params={"id": f"eq.{drink_id}"})
+async def remove_drink(drink_id: UUID, db: Db) -> None:
+    await db.ask("DELETE", "drinks", params={"id": f"eq.{drink_id}"})
+
+
+Rating = Annotated[int, Field(ge=0, le=3)]
+
+
+class Answers(BaseModel):
+    """What one gut check recorded. None is a symptom not rated, or no bowel movement."""
+
+    pain: Rating | None
+    bloating: Rating | None
+    urgency: Rating | None
+    stool_type: Annotated[int, Field(ge=1, le=7)] | None
+
+
+class NewGutCheck(Answers):
+    checked_at: AwareDatetime
+    utc_offset_minutes: UtcOffsetMinutes
+
+
+class GutCheck(Answers):
+    id: UUID
+    checked_at: AwareDatetime
+
+
+@signed_in.get("/gut-checks")
+async def list_gut_checks(day: date, db: Db) -> list[GutCheck]:
+    """The gut checks of one day of the phone's calendar, newest first."""
+    response = await db.ask(
+        "GET",
+        "gut_checks",
+        params={
+            "select": "id,pain,bloating,urgency,stool_type,checked_at",
+            "day": f"eq.{day}",
+            "order": "checked_at.desc,id.desc",
+        },
+    )
+    return response.json()
+
+
+@signed_in.post("/gut-checks", status_code=201, response_class=Response)
+async def add_gut_check(check: NewGutCheck, db: Db) -> None:
+    await db.ask("POST", "gut_checks", json=check.model_dump(mode="json"))
 
 
 class WebApp(StaticFiles):

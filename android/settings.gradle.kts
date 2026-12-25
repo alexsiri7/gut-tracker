@@ -18,4 +18,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "gut-tracker"
-include(":app")
+include(":app", ":acceptance")

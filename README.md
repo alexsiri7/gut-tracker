@@ -8,6 +8,28 @@ gets gut-tracker from Play internal testing. #15 replaces it with the web app wr
 the package name, the upload key (Doppler `shared`/`stg_gut_tracker`, alias `gut-tracker`) and
 the version code (commit count of main), so installed copies update in place.
 
+### Acceptance tests
+
+`android/acceptance/` has one test per scenario of `openspec/specs/android-app/spec.md`. They need
+a real phone, so CI only compiles them. To run them:
+
+1. On a phone with Chrome, signed in to Google Play as an internal tester, install gut-tracker from
+   Google Play. If it is already signed in, sign out in the app.
+2. Connect the phone with USB debugging on and keep it unlocked.
+3. Run this, and answer Google's sign-in questions on the phone within 3 minutes. Use an account
+   that has logged something, or "the same data" compares two empty pages.
+
+```sh
+cd android
+./gradlew :acceptance:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.webApp=<web app address>
+```
+
+A scenario marked `@Test(expected = AssertionError.class)` is specified but not implemented: its
+test is reported as passed while the scenario fails. Once the scenario works, the test fails until
+`expected` is removed. Remove it too to see why the scenario fails. Until the web app exists, leave
+`webApp` out.
+
 ## Web app
 
 `web/backend/` (FastAPI) serves the API and the built `web/frontend/` (React, Vite) from one

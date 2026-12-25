@@ -20,7 +20,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ${{ inputs.environment }}
+    env:
+      # The commit alone would not tell a new release of it from the one already serving.
+      RELEASE: ${{ github.sha }}-${{ github.run_id }}
     steps:
+      # Re-running any part of an old run would roll the environment back. This must fail:
+      # a skipped job counts as a success.
+      - name: Refuse a re-run
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::A re-run releases nothing. To release main, run the Web workflow by hand."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -45,11 +55,11 @@ jobs:
         env:
           RAILWAY_TOKEN: ${{ steps.doppler.outputs.RAILWAY_TOKEN }}
         run: |
-          echo "$GITHUB_SHA" > web/backend/VERSION
+          echo "$RELEASE" > web/backend/VERSION
           npx --yes @railway/cli@5.91.2 up --ci --service web
       - name: Smoke test
         env:
           APP_URL: ${{ steps.doppler.outputs.APP_URL }}
           SUPABASE_URL: ${{ steps.doppler.outputs.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ steps.doppler.outputs.SUPABASE_PUBLISHABLE_KEY }}
-        run: web/smoke.sh "$APP_URL" "$GITHUB_SHA"
+        run: web/smoke.sh "$APP_URL" "$RELEASE"

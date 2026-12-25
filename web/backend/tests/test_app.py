@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,6 +10,8 @@ from fastapi.testclient import TestClient
 from main import create_app
 
 BEARER = {"Authorization": "Bearer token"}
+# The frontend takes its type of /api/config from this file.
+EXAMPLE_CONFIG = Path(__file__).parents[2] / "frontend/src/config.example.json"
 
 
 @pytest.fixture
@@ -31,6 +34,11 @@ def client_for(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 def supabase_down(request: httpx.Request) -> httpx.Response:
     raise httpx.ConnectError("down", request=request)
+
+
+def test_config_is_what_the_frontend_expects(client_for):
+    with client_for(supabase_down) as client:
+        assert client.get("/api/config").json() == json.loads(EXAMPLE_CONFIG.read_text())
 
 
 def test_me_returns_the_user_supabase_names(client_for):

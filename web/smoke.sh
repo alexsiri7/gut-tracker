@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Checks a release: web/smoke.sh <app url> <commit sha>
+# Checks a release: web/smoke.sh <app url> <release>, where <release> is the deployed web/backend/VERSION
 # Needs SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY of the same environment.
 set -euo pipefail
-app=${1%/} sha=$2
+app=${1%/} release=$2
 
 fail() {
   echo "::error::$1"
@@ -11,10 +11,16 @@ fail() {
 
 # A plain 200 could still be the previous version answering.
 deadline=$((SECONDS + 600))
-until curl -fsS --max-time 10 "$app/healthz" | jq -e --arg sha "$sha" '.version == $sha' >/dev/null; do
-  ((SECONDS < deadline)) || fail "$app does not serve $sha after 10 minutes."
+until curl -fsS --max-time 10 "$app/healthz" | jq -e --arg release "$release" '.version == $release' >/dev/null; do
+  ((SECONDS < deadline)) || fail "$app does not serve $release after 10 minutes."
   sleep 5
 done
+
+# Railway holds its own copy of these two values.
+curl -fsS --max-time 30 "$app/api/config" |
+  jq -e --arg url "$SUPABASE_URL" --arg key "$SUPABASE_PUBLISHABLE_KEY" \
+    '.supabaseUrl == $url and .supabasePublishableKey == $key' >/dev/null ||
+  fail "$app/api/config does not give this environment's SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY as supabaseUrl and supabasePublishableKey."
 
 status() { curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "$@"; }
 
@@ -28,4 +34,4 @@ curl -fsS --max-time 30 -H "apikey: $SUPABASE_PUBLISHABLE_KEY" "$SUPABASE_URL/au
   jq -e '.external.google and (.external.email | not)' >/dev/null ||
   fail "Supabase must have Google sign-in enabled and email sign-in disabled."
 
-echo "$app serves $sha."
+echo "$app serves $release."

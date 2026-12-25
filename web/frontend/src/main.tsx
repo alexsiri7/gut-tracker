@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
+import type exampleConfig from './config.example.json'
 import './style.css'
 
 const root = createRoot(document.getElementById('root')!)
@@ -9,7 +10,7 @@ const root = createRoot(document.getElementById('root')!)
 async function start() {
   const response = await fetch('/api/config')
   if (!response.ok) throw new Error(`/api/config answered ${response.status}`)
-  const config: { supabaseUrl: string; supabasePublishableKey: string } = await response.json()
+  const config: typeof exampleConfig = await response.json()
   const supabase = createClient(config.supabaseUrl, config.supabasePublishableKey, {
     auth: { flowType: 'pkce' },
   })

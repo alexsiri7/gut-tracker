@@ -1,0 +1,9 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  // The local stack for development and tests only. Never run `supabase config push`:
+  // it would turn on email sign-up, which the isolation tests use, for the hosted projects.
+  "project_id": "gut-tracker",
+  "db": { "major_version": 17 },
+  // Allows `supabase start --runtime native`, which needs no Docker.
+  "experimental": { "stack": { "enabled": true } }
+}

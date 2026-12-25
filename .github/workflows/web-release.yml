@@ -1,0 +1,55 @@
+name: Web release
+
+# Releases the checked-out commit to one environment. Called by web.yml only.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+    secrets:
+      doppler-token:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Fetch this environment's secrets from Doppler
+        id: doppler
+        uses: dopplerhq/secrets-fetch-action@451892f16195f9ac360e1a5bcbf0b5fd0e957534 # v2.0.0
+        with:
+          doppler-token: ${{ secrets.doppler-token }}
+          inject-env-vars: false
+      # The version still running serves on top of the new schema until the deploy ends.
+      - name: Apply migrations
+        env:
+          SUPABASE_DB_URL: ${{ steps.doppler.outputs.SUPABASE_DB_URL }}
+        run: |
+          # An empty URL would select a linked project instead.
+          [ -n "$SUPABASE_DB_URL" ] || { echo "::error::SUPABASE_DB_URL is missing from Doppler."; exit 1; }
+          npx --yes supabase@3.8.0 db push --remote="$SUPABASE_DB_URL" --yes
+      - name: Deploy to Railway
+        env:
+          RAILWAY_TOKEN: ${{ steps.doppler.outputs.RAILWAY_TOKEN }}
+        run: |
+          echo "$GITHUB_SHA" > web/backend/VERSION
+          npx --yes @railway/cli@5.91.2 up --ci --service web
+      - name: Smoke test
+        env:
+          APP_URL: ${{ steps.doppler.outputs.APP_URL }}
+          SUPABASE_URL: ${{ steps.doppler.outputs.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ steps.doppler.outputs.SUPABASE_PUBLISHABLE_KEY }}
+        run: web/smoke.sh "$APP_URL" "$GITHUB_SHA"

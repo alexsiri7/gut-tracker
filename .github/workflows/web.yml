@@ -1,0 +1,142 @@
+name: Web
+
+# Checks the web app (web/, supabase/) and releases main to staging, then production.
+# A release needs DOPPLER_TOKEN_WEB_STG and DOPPLER_TOKEN_WEB_PRD; until they are
+# set, main only runs the checks.
+on:
+  pull_request:
+    paths: &paths
+      - "web/**"
+      - "supabase/**"
+      - "railway.toml"
+      - ".dockerignore"
+      - ".github/workflows/web.yml"
+      - ".github/workflows/web-release.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web/backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest tests/test_app.py
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test -- --run
+      - run: npm run build
+
+  image:
+    name: Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -f web/Dockerfile -t gut-tracker .
+      - name: Start it and ask for a page
+        run: |
+          docker run -d --name app -p 8000:8000 \
+            -e SUPABASE_URL=http://supabase.invalid -e SUPABASE_PUBLISHABLE_KEY=none gut-tracker
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8000/healthz ||
+            { docker logs app; exit 1; }
+          grep -q '<div id="root">' <<<"$(curl -fsS http://127.0.0.1:8000/suspects)"
+
+  isolation:
+    name: Owner-only access
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: npx --yes supabase@3.8.0 start --runtime native
+      - name: Test against the local stack
+        run: |
+          stack=$(npx --yes supabase@3.8.0 status --env --output-format text)
+          set -a
+          eval "$stack"
+          set +a
+          cd web/backend
+          uv run --locked pytest tests/test_isolation.py
+
+  ready:
+    name: Check for the release secrets
+    needs: [backend, frontend, image, isolation]
+    # Re-running an old run would roll production back. To release again, run the
+    # workflow by hand, which starts a new run on the current main.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      present: ${{ steps.tokens.outputs.present }}
+    steps:
+      - id: tokens
+        env:
+          STG: ${{ secrets.DOPPLER_TOKEN_WEB_STG }}
+          PRD: ${{ secrets.DOPPLER_TOKEN_WEB_PRD }}
+        run: |
+          if [ -n "$STG" ] && [ -n "$PRD" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::DOPPLER_TOKEN_WEB_STG and DOPPLER_TOKEN_WEB_PRD are not both set, so nothing is released."
+          fi
+
+  staging:
+    name: Staging
+    needs: ready
+    if: needs.ready.outputs.present == 'true'
+    uses: ./.github/workflows/web-release.yml
+    with:
+      environment: staging
+    secrets:
+      doppler-token: ${{ secrets.DOPPLER_TOKEN_WEB_STG }}
+
+  production:
+    name: Production
+    needs: staging
+    uses: ./.github/workflows/web-release.yml
+    with:
+      environment: production
+    secrets:
+      doppler-token: ${{ secrets.DOPPLER_TOKEN_WEB_PRD }}

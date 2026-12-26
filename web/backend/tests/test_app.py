@@ -156,6 +156,54 @@ def test_a_photo_counts_as_stored_only_if_storage_has_it(client_for, answer, sta
         assert client.put(address, content=b"jpeg", headers=BEARER).status_code == status
 
 
+def test_a_code_google_refuses_is_not_reported_as_connected(client_for, monkeypatch):
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_ID", "id")
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_SECRET", "secret")
+    stored = []
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        stored.append(request.url)
+        return httpx.Response(201)
+
+    consent = {"code": "used", "redirect_uri": "https://app.test/settings"}
+    with client_for(internet) as client:
+        response = client.post("/api/google-health", json=consent, headers=BEARER)
+    assert response.status_code == 502
+    assert stored == []
+
+
+@pytest.mark.parametrize(
+    ("status", "recorded"), [(200, [["a night"]]), (401, [None]), (403, [None]), (503, [])]
+)
+def test_the_first_import_records_a_refusal_but_not_an_outage(
+    client_for, monkeypatch, status, recorded
+):
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_ID", "id")
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_SECRET", "secret")
+    calls = []
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "access", "refresh_token": "refresh"})
+        if request.url.host == "health.googleapis.com":
+            return httpx.Response(status, json={"dataPoints": ["a night"]})
+        if request.url.path == "/rest/v1/rpc/sleep_import_start":
+            return httpx.Response(200, json="2026-01-01")
+        if request.url.path == "/rest/v1/rpc/record_sleep":
+            calls.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+
+    consent = {"code": "code", "redirect_uri": "https://app.test/settings"}
+    with client_for(internet) as client:
+        response = client.post("/api/google-health", json=consent, headers=BEARER)
+    assert response.status_code == 204
+    assert calls == [{"token": "refresh", "data_points": points} for points in recorded]
+
+
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])
 def test_pages_get_the_app(client_for, page):
     with client_for(supabase_down) as client:

@@ -38,7 +38,7 @@ def test_signed_out_visitor(phone, browser: Browser, photo):
         expect(page.get_by_text(MEAL)).to_be_hidden()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8 and #9")
+@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_photo_recognised(new_phone, recognition, google, photo):
     recognition.sees(Dish("Chicken tikka", foods=("Curry",)))
 
@@ -91,7 +91,6 @@ def test_access_revoked(phone, assistant):
     assert assistant.is_refused()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#9")
 def test_disconnected(phone, google, refresh_sleep):
     phone.at(at("09:00", days_ago=1))
     phone.add_coffee()
@@ -101,6 +100,7 @@ def test_disconnected(phone, google, refresh_sleep):
 
     phone.disconnect_google_health()
 
+    assert google.revoked == [google.refresh_token]
     google.nights = [Night(at("23:30", days_ago=1), at("06:50"), timedelta(hours=7))]
     assert not asks_for_sleep(google, refresh_sleep)
     phone.open_today()

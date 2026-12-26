@@ -12,7 +12,12 @@ async function start() {
   if (!response.ok) throw new Error(`/api/config answered ${response.status}`)
   const config: typeof exampleConfig = await response.json()
   const supabase = createClient(config.supabaseUrl, config.supabasePublishableKey, {
-    auth: { flowType: 'pkce' },
+    auth: {
+      flowType: 'pkce',
+      // Sign-in returns to /. Google Health's consent returns to /settings, and its code or error
+      // would otherwise be taken for a sign-in's.
+      detectSessionInUrl: window.location.pathname === '/',
+    },
   })
   root.render(
     <StrictMode>

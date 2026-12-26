@@ -5,6 +5,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -322,6 +323,194 @@ def test_stranger_cannot_read_add_or_replace_meals(supabase, app, stranger):
         "/rest/v1/meals", params={"id": f"eq.{meal_id}"}, json={"name": "Mine"}, headers=stranger
     )
     assert log() == [{"id": meal_id, **meal}]
+
+
+def sleep(start: str, end: str, *, offset: str = "0s", minutes: int = 440, **metadata: Any) -> dict:
+    """A finished main sleep, as Google describes it."""
+    return {
+        "sleep": {
+            "interval": {
+                "startTime": start,
+                "startUtcOffset": offset,
+                "endTime": end,
+                "endUtcOffset": offset,
+            },
+            "metadata": {"mainSleep": True, "processed": True, **metadata},
+            "summary": {"minutesAsleep": str(minutes)},
+        }
+    }
+
+
+def test_stranger_cannot_reach_a_google_health_connection(supabase, app, owner, stranger):
+    """Neither the access to Google Health nor the nights imported with it."""
+
+    def rows(table: str) -> list[dict]:
+        response = supabase.get(f"/rest/v1/{table}", headers=owner.headers)
+        return response.raise_for_status().json()
+
+    points = {
+        "token": "google-token",
+        "data_points": [sleep("2026-01-01T23:00:00Z", "2026-01-02T07:00:00Z")],
+    }
+    token = {"refresh_token": "google-token"}
+    merge = {"Prefer": "resolution=merge-duplicates"}
+    supabase.post(
+        "/rest/v1/google_health", json=token, headers={**owner.headers, **merge}
+    ).raise_for_status()
+    supabase.post("/rest/v1/rpc/record_sleep", json=points, headers=owner.headers)
+    before = rows("google_health"), rows("nights")
+    assert [len(found) for found in before] == [1, 1]
+
+    of_owner = {"user_id": f"eq.{owner.id}"}
+    changes = {"google_health": {"refused": True}, "nights": {"minutes_asleep": 1}}
+    for table, change in changes.items():
+        address = f"/rest/v1/{table}"
+        read = supabase.get(address, headers=stranger)
+        assert read.status_code == 401 or read.json() == []
+        planted = supabase.post(
+            address, json={**rows(table)[0], **change}, headers={**stranger, **merge}
+        )
+        assert planted.is_client_error
+        supabase.patch(address, params=of_owner, json=change, headers=stranger)
+        supabase.delete(address, params=of_owner, headers=stranger)
+    for name, arguments in {"record_sleep": points, "sleep_import_start": {}}.items():
+        call = supabase.post(
+            f"/rest/v1/rpc/{name}", json={**arguments, "owner": owner.id}, headers=stranger
+        )
+        assert call.is_client_error or call.text in ("", "null")
+    app.delete("/api/google-health", headers=stranger)
+    assert (rows("google_health"), rows("nights")) == before
+
+
+def test_connection_state_does_not_show_the_google_token(supabase, app):
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    state = app.get("/api/google-health", headers=person.headers)
+    assert state.json()["connected"] is True
+    assert "google-token" not in state.text
+
+
+@pytest.mark.parametrize("role", ["anon", "authenticated"])
+@pytest.mark.parametrize("routine", ["secret", "refresh_sleep_of", "refresh_sleep"])
+def test_the_refresh_of_all_users_is_closed_to_the_api(role, routine):
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        allowed = db.execute(
+            "select has_function_privilege(%s, oid, 'execute') from pg_proc"
+            " where pronamespace = 'gut_tracker'::regnamespace and proname = %s",
+            (role, routine),
+        )
+        assert allowed.fetchall() == [(False,)]
+
+
+@pytest.fixture
+def connected(supabase: httpx.Client) -> Person:
+    """Someone whose Google Health access is `google-token`."""
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    return person
+
+
+def record_sleep(
+    supabase: httpx.Client, person: Person, *points: dict, token: str = "google-token"
+) -> list[tuple[str, int]]:
+    """The day and minutes of every night after recording what Google answered."""
+    supabase.post(
+        "/rest/v1/rpc/record_sleep",
+        json={"token": token, "data_points": points or None},
+        headers=person.headers,
+    ).raise_for_status()
+    nights = supabase.get(
+        "/rest/v1/nights",
+        params={"select": "day,minutes_asleep", "order": "day"},
+        headers=person.headers,
+    )
+    return [(night["day"], night["minutes_asleep"]) for night in nights.raise_for_status().json()]
+
+
+NIGHT = ("2026-01-01T23:00:00Z", "2026-01-02T07:00:00Z")
+
+
+@pytest.mark.parametrize(
+    ("change", "nights"),
+    [
+        ({}, [("2026-01-02", 440)]),
+        ({"nap": True}, []),
+        ({"processed": False}, []),
+        ({"processed": None}, []),
+        ({"mainSleep": False}, []),
+        ({"minutes": 0}, []),
+    ],
+)
+def test_only_a_finished_main_sleep_is_a_night(supabase, connected, change, nights):
+    assert record_sleep(supabase, connected, sleep(*NIGHT, **change)) == nights
+
+
+def test_a_day_has_one_night_which_a_later_import_revises(supabase, connected):
+    nap = ("2026-01-02T13:00:00Z", "2026-01-02T14:00:00Z")
+    first = record_sleep(
+        supabase, connected, sleep(*nap, minutes=50), sleep(*NIGHT), sleep(*nap, minutes=40)
+    )
+    assert first == [("2026-01-02", 440)]
+    assert record_sleep(supabase, connected, sleep(*NIGHT, minutes=430)) == [("2026-01-02", 430)]
+
+
+def test_a_night_belongs_to_the_day_the_user_woke_where_they_were(supabase, connected):
+    """Both ended on 2 January in UTC."""
+    west = sleep("2026-01-01T22:00:00Z", "2026-01-02T05:00:00Z", offset="-28800s", minutes=400)
+    east = sleep("2026-01-02T09:00:00Z", "2026-01-02T16:00:00Z", offset="50400s", minutes=410)
+    nights = [("2026-01-01", 400), ("2026-01-03", 410)]
+    assert record_sleep(supabase, connected, west, east) == nights
+
+
+def test_an_answer_about_access_that_is_gone_changes_nothing(supabase, app, connected):
+    def state() -> dict[str, Any]:
+        return app.get("/api/google-health", headers=connected.headers).json()
+
+    before = state()
+    for points in ([], [sleep(*NIGHT)]):
+        assert record_sleep(supabase, connected, *points, token="replaced") == []
+    assert state() == before
+    supabase.delete(
+        "/rest/v1/google_health",
+        params={"user_id": f"eq.{connected.id}"},
+        headers=connected.headers,
+    ).raise_for_status()
+    assert record_sleep(supabase, connected, sleep(*NIGHT)) == []
+
+
+def import_start(supabase: httpx.Client, person: Person) -> str | None:
+    response = supabase.post("/rest/v1/rpc/sleep_import_start", json={}, headers=person.headers)
+    return response.raise_for_status().json()
+
+
+def test_a_later_import_does_not_reach_before_the_first_entry_either(supabase, connected):
+    now = datetime.now(UTC)
+    row = {"kind": "coffee", "had_at": now.isoformat(), "utc_offset_minutes": 0}
+    supabase.post("/rest/v1/drinks", json=row, headers=connected.headers).raise_for_status()
+    record_sleep(supabase, connected, sleep(*NIGHT))
+    assert import_start(supabase, connected) == str(now.date())
+
+
+@pytest.mark.parametrize(
+    ("table", "entry", "time"),
+    [
+        ("drinks", {"kind": "coffee"}, "had_at"),
+        ("gut_checks", {"bloating": 1}, "checked_at"),
+        ("weekly_measures", {"weight_kg": 80}, "measured_at"),
+        ("meals", {"id": str(uuid.uuid4())}, "eaten_at"),
+    ],
+)
+def test_sleep_is_imported_from_the_first_entry_of_any_kind(
+    supabase, connected, table, entry, time
+):
+    assert import_start(supabase, connected) is None
+    row = {**entry, time: "2026-01-02T08:00:00Z", "utc_offset_minutes": 0}
+    supabase.post(f"/rest/v1/{table}", json=row, headers=connected.headers).raise_for_status()
+    assert import_start(supabase, connected) == "2026-01-02"
 
 
 def test_api_refuses_a_session_that_signed_out(supabase, app):

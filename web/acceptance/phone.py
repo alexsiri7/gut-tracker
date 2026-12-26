@@ -340,18 +340,25 @@ class Phone:
     def ask_google_for_sleep(self) -> None:
         """Go as far as Google's consent screen."""
         self.open_settings()
-        tap(self.page.get_by_role("button", name="Connect Google Health", exact=True))
+        tap(self._connect_button)
         expect(self.page.get_by_role("heading", name="Google consent")).to_be_visible()
 
     def connect_google_health(self) -> None:
         self.ask_google_for_sleep()
+        self.allow_google_health()
+
+    def allow_google_health(self) -> None:
         tap(self.page.get_by_role("link", name="Allow"))
         expect(self._disconnect_button).to_be_visible()
 
     def disconnect_google_health(self) -> None:
         self.open_settings()
         tap(self._disconnect_button)
-        expect(self._disconnect_button).to_be_hidden()
+        expect(self._connect_button).to_be_visible()
+
+    @property
+    def _connect_button(self) -> Locator:
+        return self.page.get_by_role("button", name="Connect Google Health", exact=True)
 
     @property
     def _disconnect_button(self) -> Locator:

@@ -1,10 +1,12 @@
-import { type ChangeEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type ChangeEvent, useCallback, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import type { Send } from './App'
-import { dayText, localDay } from './days'
+import { clockText, dayText, localDay } from './days'
 import { getList } from './getList'
 import { gutCheckLines, type SavedGutCheck } from './GutCheck'
 import { type Meal, MealPhoto, type SavedElsewhere } from './Meal'
+import { Sleep } from './Sleep'
+import { useLoadWhenShown } from './useLoadWhenShown'
 import { GpSuggestion } from './WeeklyCheckIn'
 import { type CheckIn, checkInText, dayOfMarkedLoss, isDue } from './weeklyMeasures'
 
@@ -62,15 +64,7 @@ export function Today(props: {
       }
     })
   }, [send])
-
-  useEffect(() => {
-    function loadIfVisible() {
-      if (document.visibilityState === 'visible') void load()
-    }
-    void load()
-    document.addEventListener('visibilitychange', loadIfVisible)
-    return () => document.removeEventListener('visibilitychange', loadIfVisible)
-  }, [load, savesAway])
+  useLoadWhenShown(load, savesAway)
 
   async function change(path: string, init: RequestInit) {
     setChanging(true)
@@ -179,6 +173,7 @@ export function Today(props: {
           </button>
         </>
       )}
+      <Sleep send={send} />
       {entries?.length === 0 && !failed.any && <p>Nothing logged yet.</p>}
       {entries?.map(({ id, time, lines, meal }) => (
         <article key={id} className="entry">
@@ -189,9 +184,7 @@ export function Today(props: {
               <div key={line}>{line}</div>
             ))}
           </div>
-          <time dateTime={time}>
-            {new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-          </time>
+          <time dateTime={time}>{clockText(time)}</time>
           {meal && (
             <button
               type="button"

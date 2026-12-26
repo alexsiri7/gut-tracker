@@ -169,6 +169,14 @@ test('after a tap whose result cannot be loaded, undo waits for the log', async 
   await button('Undo coffee')
 })
 
+test('an answer the user did not ask Google for is not used', async () => {
+  const fetch = serverAnswers(async () => new Response('{}'))
+  open('/settings?state=forged&code=someone-elses', SESSION)
+  expect((await screen.findByRole('alert')).textContent).toContain('could not be connected')
+  await screen.findByRole('heading', { name: 'Google Health' })
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'POST')).toEqual([])
+})
+
 test('left open past midnight, undo keeps the drink of the day before', async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 2, 1, 12) })
   const fetch = serverWithDrinks((path) =>

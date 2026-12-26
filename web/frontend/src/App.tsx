@@ -1,8 +1,9 @@
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useState } from 'react'
-import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router'
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes } from 'react-router'
 import { GutCheck } from './GutCheck'
 import { EditMeal, NewMeal } from './Meal'
+import { Settings } from './Settings'
 import { Today } from './Today'
 import type { OnSaveEndedAway } from './useSave'
 import { WeeklyCheckIn } from './WeeklyCheckIn'
@@ -117,6 +118,7 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
     <BrowserRouter>
       <header>
         <span className="email">{session.user.email}</span>
+        <Link to="/settings">Settings</Link>
         <button type="button" onClick={() => auth.signOut({ scope: 'local' })}>
           Sign out
         </button>
@@ -168,6 +170,7 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
             path="/weekly-check-in"
             element={<WeeklyCheckIn send={send} onSaveEndedAway={onSaveEndedAway} />}
           />
+          <Route path="/settings" element={<Settings send={send} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

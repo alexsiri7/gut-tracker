@@ -1,3 +1,4 @@
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,6 +17,9 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from auth import AccessToken, CurrentUser, User, current_user
+from google_health import AccessRefused, Google, GoogleHealth, Tokens
+
+logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).parent
 # The Supabase projects are shared with other apps. This one's tables are here.
@@ -283,6 +287,86 @@ async def read_photo(meal_id: UUID, photos: MealPhotos) -> Response:
     )
 
 
+class GoogleHealthState(BaseModel):
+    # None when the operator has not set up Google Health.
+    client_id: str | None
+    connected: bool
+    refused: bool
+    imported_at: AwareDatetime | None
+
+
+class Consent(BaseModel):
+    code: str
+    redirect_uri: str
+
+
+@signed_in.get("/google-health")
+async def google_health_state(db: Db, google: Google) -> GoogleHealthState:
+    response = await db.ask("GET", "google_health", params={"select": "refused,imported_at"})
+    rows = response.json()
+    connection = rows[0] if rows else {"refused": False, "imported_at": None}
+    client_id = google.client_id if google.is_set_up else None
+    return GoogleHealthState(client_id=client_id, connected=bool(rows), **connection)
+
+
+@signed_in.post("/google-health", status_code=204)
+async def connect_google_health(consent: Consent, db: Db, google: Google) -> None:
+    if not google.is_set_up:
+        raise HTTPException(503)
+    tokens = await google.exchange_code(consent.code, consent.redirect_uri)
+    await db.ask(
+        "POST",
+        "google_health",
+        headers={"Prefer": "resolution=merge-duplicates"},
+        json={"refresh_token": tokens.refresh, "refused": False},
+    )
+    try:
+        await import_sleep(tokens, db, google)
+    except (httpx.HTTPError, HTTPException) as error:
+        # The user is connected all the same, and the hourly refresh tries again.
+        logger.warning("The first sleep import failed: %r", error)
+
+
+async def import_sleep(tokens: Tokens, db: Database, google: GoogleHealth) -> None:
+    start = (await db.ask("POST", "rpc/sleep_import_start", json={})).json()
+    if start is None:
+        return
+    try:
+        points = await google.sleep_since(tokens.access, date.fromisoformat(start))
+    except AccessRefused:
+        points = None
+    await db.ask("POST", "rpc/record_sleep", json={"token": tokens.refresh, "data_points": points})
+
+
+@signed_in.delete("/google-health", status_code=204)
+async def disconnect_google_health(user: CurrentUser, db: Db, google: Google) -> None:
+    response = await db.ask(
+        "DELETE",
+        "google_health",
+        headers={"Prefer": "return=representation"},
+        params={"user_id": f"eq.{user.id}", "select": "refresh_token"},
+    )
+    for connection in response.json():
+        await google.revoke(connection["refresh_token"])
+
+
+class Night(BaseModel):
+    started_at: AwareDatetime
+    ended_at: AwareDatetime
+    minutes_asleep: int
+
+
+@signed_in.get("/sleep")
+async def list_nights(day: date, db: Db) -> list[Night]:
+    """The night that ended on a day of the phone's calendar. None is unknown."""
+    response = await db.ask(
+        "GET",
+        "nights",
+        params={"select": "started_at,ended_at,minutes_asleep", "day": f"eq.{day}"},
+    )
+    return response.json()
+
+
 class WebApp(StaticFiles):
     """The built frontend. Unknown pages get the app, which routes them itself."""
 
@@ -313,11 +397,19 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        async with httpx.AsyncClient(
-            base_url=supabase_url, headers={"apikey": publishable_key}, transport=transport
-        ) as client:
-            app.state.supabase = client
+        async with (
+            httpx.AsyncClient(
+                base_url=supabase_url, headers={"apikey": publishable_key}, transport=transport
+            ) as supabase,
+            httpx.AsyncClient(timeout=30, transport=transport) as google,
+        ):
+            app.state.supabase = supabase
             app.state.allowed_emails = allowed_emails
+            app.state.google_health = GoogleHealth(
+                google,
+                os.environ.get("GOOGLE_HEALTH_CLIENT_ID"),
+                os.environ.get("GOOGLE_HEALTH_CLIENT_SECRET"),
+            )
             yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

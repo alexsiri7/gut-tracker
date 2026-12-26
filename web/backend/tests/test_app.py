@@ -204,6 +204,104 @@ def test_the_first_import_records_a_refusal_but_not_an_outage(
     assert calls == [{"token": "refresh", "data_points": points} for points in recorded]
 
 
+MEAL_ID = "7c4c9d3e-0b51-4a4e-9a3f-5a5f0a7e3c11"
+MEAL = {
+    "name": None,
+    "foods": [],
+    "ingredients": [],
+    "eaten_at": "2026-01-01T12:00:00Z",
+    "utc_offset_minutes": 0,
+    "awaiting_recognition": True,
+}
+DISH = {
+    "name": "Coffee and cake",
+    "portion": "small",
+    "foods": ["Cake", " cake ", "coffee", ""],
+    "coffees": 2,
+    "glasses_of_water": 0,
+    "visible_ingredients": ["Cream"],
+    "hidden_ingredients": ["cream", "Wheat"],
+}
+
+
+def completion(content: str | None) -> httpx.Response:
+    return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+
+@pytest.fixture
+def recognising(client_for, monkeypatch):
+    """The app with a stored meal photo, and the bodies it sends to the tables of meals."""
+    monkeypatch.setenv("REQUESTY_API_KEY", "key")
+
+    @contextmanager
+    def make(answer: httpx.Response, photo: httpx.Response | None = None) -> Iterator[tuple]:
+        sent: dict[str, list[dict]] = {"meals": [], "record_recognition": []}
+
+        def internet(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "router.eu.requesty.ai":
+                return answer
+            if request.url.path == "/auth/v1/user":
+                return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            if request.url.path.startswith("/storage/"):
+                return photo or httpx.Response(200, content=b"jpeg")
+            if request.method == "GET":
+                return httpx.Response(200, json=[{"id": MEAL_ID}])
+            sent[request.url.path.rpartition("/")[2]].append(json.loads(request.content))
+            return httpx.Response(201)
+
+        with client_for(internet) as client:
+            yield client, sent
+
+    return make
+
+
+def test_a_recognised_dish_is_tidied_and_lists_each_coffee(recognising):
+    with recognising(completion(json.dumps(DISH))) as (client, _):
+        dish = client.post("/api/recognitions", content=b"jpeg", headers=BEARER).json()
+    assert dish == {
+        "name": "Coffee and cake",
+        "portion": "small",
+        "foods": ["Cake", "Coffee", "Coffee"],
+        "visible_ingredients": ["Cream"],
+        "hidden_ingredients": ["Wheat"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("answer", "photo", "settled"),
+    [
+        (completion(json.dumps(DISH)), None, True),
+        # Trying these again could work.
+        (httpx.Response(401), None, False),
+        (httpx.Response(402), None, False),
+        (httpx.Response(429), None, False),
+        (httpx.Response(503), None, False),
+        (completion(json.dumps(DISH)), httpx.Response(500), False),
+        # These would fail, and cost, every time.
+        (httpx.Response(400), None, True),
+        (completion("a cake"), None, True),
+        (completion(None), None, True),
+        (completion(json.dumps(DISH)), httpx.Response(400, json={"statusCode": "404"}), True),
+    ],
+)
+def test_a_saved_meal_waits_through_an_outage_only(recognising, answer, photo, settled):
+    with recognising(answer, photo) as (client, sent):
+        response = client.post("/api/meals/recognition", headers=BEARER)
+    assert response.json() == ([MEAL_ID] if settled else [])
+    assert len(sent["record_recognition"]) == settled
+
+
+def test_without_a_key_a_meal_is_saved_to_fill_in_by_hand(recognising, monkeypatch):
+    monkeypatch.delenv("REQUESTY_API_KEY")
+    with recognising(completion(json.dumps(DISH))) as (client, sent):
+        photo = client.post("/api/recognitions", content=b"jpeg", headers=BEARER)
+        assert photo.status_code == 503
+        saved = client.put(f"/api/meals/{MEAL_ID}", json=MEAL, headers=BEARER)
+        assert saved.status_code == 204
+        assert client.post("/api/meals/recognition", headers=BEARER).json() == []
+    assert [meal["awaiting_recognition"] for meal in sent["meals"]] == [False]
+
+
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])
 def test_pages_get_the_app(client_for, page):
     with client_for(supabase_down) as client:

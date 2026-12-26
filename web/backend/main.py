@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator
@@ -18,6 +19,15 @@ from starlette.types import Scope
 
 from auth import AccessToken, CurrentUser, User, current_user
 from google_health import AccessRefused, Google, GoogleHealth, Tokens
+from recognition import (
+    TIMEOUT_SECONDS,
+    Dish,
+    PhotoRecognition,
+    Portion,
+    Recognition,
+    Unavailable,
+    Unusable,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -190,10 +200,19 @@ class MealDetails(BaseModel):
     ingredients: Items
     eaten_at: AwareDatetime
     utc_offset_minutes: UtcOffsetMinutes
+    # A page loaded before a release that added these saves without them.
+    portion: Portion | None = None
+    unchecked_foods: Items = []
+    unchecked_ingredients: Items = []
+    unconfirmed_ingredients: Items = []
+    awaiting_recognition: bool = False
+    removed_items: Items = []
 
 
 class Meal(MealDetails):
     id: UUID
+    coffees: int
+    glasses_of_water: int
 
 
 MEAL_COLUMNS = ",".join(Meal.model_fields)
@@ -242,6 +261,103 @@ def storage_status(refusal: httpx.Response) -> int:
 MealPhotos = Annotated[Photos, Depends()]
 
 
+class LateRecognition:
+    """Fills in meals that were saved before their photo was recognised.
+
+    It goes on after the request that started it. A meal it cannot fill in now keeps waiting, and
+    the phone asks again when it opens Today.
+    """
+
+    def __init__(
+        self, request: Request, db: Db, photos: MealPhotos, recognition: PhotoRecognition
+    ) -> None:
+        self.running: dict[UUID, asyncio.Task[bool]] = request.app.state.recognising
+        self.db = db
+        self.photos = photos
+        self.recognition = recognition
+
+    def start(self, meal_id: UUID) -> asyncio.Task[bool]:
+        """Joins the task of a meal that is already being recognised."""
+        if meal_id not in self.running:
+            task = asyncio.create_task(self._fill_in(meal_id))
+            self.running[meal_id] = task
+            task.add_done_callback(lambda _: self.running.pop(meal_id))
+        return self.running[meal_id]
+
+    async def _fill_in(self, meal_id: UUID) -> bool:
+        """Whether the meal no longer waits."""
+        try:
+            dish = await self._dish(meal_id)
+            await self.db.ask(
+                "POST",
+                "rpc/record_recognition",
+                json={
+                    "meal_id": str(meal_id),
+                    "dish_name": dish.name,
+                    "dish_portion": dish.portion,
+                    "dish_foods": dish.foods,
+                    "visible": dish.visible_ingredients,
+                    "hidden": dish.hidden_ingredients,
+                },
+            )
+        except (Unavailable, HTTPException) as error:
+            logger.warning("A saved meal still awaits recognition: %r", error)
+            return False
+        return True
+
+    async def _dish(self, meal_id: UUID) -> Dish:
+        """An empty one if this photo can never be recognised, so that it is not tried forever."""
+        try:
+            return await self.recognition.recognise(await self.photos.read(meal_id))
+        except Unusable:
+            return Dish()
+        except HTTPException as error:
+            if error.status_code == 404:
+                return Dish()
+            raise
+
+
+Late = Annotated[LateRecognition, Depends()]
+# How many waiting meals one request takes on, and how long it waits for them.
+MOST_LATE_MEALS = 5
+LATE_SECONDS = 50
+
+
+@signed_in.post("/recognitions")
+async def recognise_photo(request: Request, recognition: PhotoRecognition) -> Dish:
+    """What a photo shows, for a meal that is not saved yet. Nothing is stored."""
+    try:
+        return await recognition.recognise(await request.body())
+    except Unavailable as error:
+        logger.warning("A photo could not be recognised: %r", error)
+        raise HTTPException(503) from error
+    except Unusable as error:
+        raise HTTPException(502) from error
+
+
+@signed_in.post("/meals/recognition")
+async def finish_recognition(db: Db, recognition: PhotoRecognition, late: Late) -> list[UUID]:
+    """Fills in the caller's meals that still wait, of any day, and returns those it settled."""
+    if not recognition.is_set_up:
+        return []
+    response = await db.ask(
+        "GET",
+        "meals",
+        params={
+            "select": "id",
+            "awaiting_recognition": "is.true",
+            "order": "eaten_at.desc,id.desc",
+            "limit": MOST_LATE_MEALS,
+        },
+    )
+    tasks = {meal_id: late.start(meal_id) for meal_id in (UUID(m["id"]) for m in response.json())}
+    if not tasks:
+        return []
+    # Unlike wait_for, this leaves what is not done in time running.
+    await asyncio.wait(tasks.values(), timeout=LATE_SECONDS)
+    return [meal_id for meal_id, task in tasks.items() if task.done() and task.result()]
+
+
 @signed_in.get("/meals")
 async def list_meals(day: date, db: Db) -> list[Meal]:
     """The meals of one day of the phone's calendar, newest first."""
@@ -263,14 +379,23 @@ async def read_meal(meal_id: UUID, db: Db) -> Meal:
 
 
 @signed_in.put("/meals/{meal_id}", status_code=204)
-async def save_meal(meal_id: UUID, meal: MealDetails, db: Db) -> None:
+async def save_meal(
+    meal_id: UUID, meal: MealDetails, db: Db, recognition: PhotoRecognition, late: Late
+) -> None:
     """Adds the meal, or replaces all of it."""
+    awaiting = meal.awaiting_recognition and recognition.is_set_up
     await db.ask(
         "POST",
         "meals",
         headers={"Prefer": "resolution=merge-duplicates"},
-        json={"id": str(meal_id), **meal.model_dump(mode="json")},
+        json={
+            "id": str(meal_id),
+            **meal.model_dump(mode="json"),
+            "awaiting_recognition": awaiting,
+        },
     )
+    if awaiting:
+        late.start(meal_id)
 
 
 @signed_in.put("/meals/{meal_id}/photo", status_code=204)
@@ -402,6 +527,7 @@ def create_app(
                 base_url=supabase_url, headers={"apikey": publishable_key}, transport=transport
             ) as supabase,
             httpx.AsyncClient(timeout=30, transport=transport) as google,
+            httpx.AsyncClient(timeout=TIMEOUT_SECONDS, transport=transport) as requesty,
         ):
             app.state.supabase = supabase
             app.state.allowed_emails = allowed_emails
@@ -410,7 +536,14 @@ def create_app(
                 os.environ.get("GOOGLE_HEALTH_CLIENT_ID"),
                 os.environ.get("GOOGLE_HEALTH_CLIENT_SECRET"),
             )
+            app.state.recognition = Recognition(requesty, os.environ.get("REQUESTY_API_KEY"))
+            recognising: dict[UUID, asyncio.Task[bool]] = {}
+            app.state.recognising = recognising
             yield
+            unfinished = list(recognising.values())
+            for task in unfinished:
+                task.cancel()
+            await asyncio.gather(*unfinished, return_exceptions=True)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 

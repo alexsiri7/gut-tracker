@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router'
+import { type ChangeEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router'
 import type { Send } from './App'
-import { localDay } from './days'
+import { dayText, localDay } from './days'
 import { getList } from './getList'
 import { gutCheckLines, type SavedGutCheck } from './GutCheck'
+import { type Meal, MealPhoto, type SavedElsewhere } from './Meal'
 import { GpSuggestion } from './WeeklyCheckIn'
 import { type CheckIn, checkInText, dayOfMarkedLoss, isDue } from './weeklyMeasures'
 
@@ -13,13 +14,26 @@ type Drink = { id: string; kind: Kind; had_at: string }
  * What was logged on one day, and the check-ins of every week, each kind newest first. A kind that
  * never loaded is undefined.
  */
-type Log = { day: string; drinks?: Drink[]; gutChecks?: SavedGutCheck[]; checkIns?: CheckIn[] }
+type Log = {
+  day: string
+  drinks?: Drink[]
+  gutChecks?: SavedGutCheck[]
+  checkIns?: CheckIn[]
+  meals?: Meal[]
+}
 
 const NAMES: Record<Kind, string> = { coffee: 'Coffee', water: 'Water' }
 const GLASS_LITRES = 0.25
 
 /** savesAway changes when an entry was saved elsewhere while this was on the screen. */
-export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
+export function Today(props: {
+  send: Send
+  savesAway: number
+  onPhoto: (photo: File) => void
+}) {
+  const { send, savesAway, onPhoto } = props
+  const navigate = useNavigate()
+  const savedElsewhere: SavedElsewhere | null = useLocation().state
   const [log, setLog] = useState<Log>()
   const [failed, setFailed] = useState({ drinks: false, any: false })
   const [changing, setChanging] = useState(false)
@@ -29,13 +43,14 @@ export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
   const load = useCallback(async () => {
     const thisLoad = ++latestLoad.current
     const day = localDay(new Date())
-    const [drinks, gutChecks, checkIns] = await Promise.all([
+    const [drinks, gutChecks, checkIns, meals] = await Promise.all([
       getList<Drink>(send, `/api/drinks?day=${day}`),
       getList<SavedGutCheck>(send, `/api/gut-checks?day=${day}`),
       getList<CheckIn>(send, '/api/weekly-measures'),
+      getList<Meal>(send, `/api/meals?day=${day}`),
     ])
     if (thisLoad !== latestLoad.current) return
-    setFailed({ drinks: !drinks, any: !drinks || !gutChecks || !checkIns })
+    setFailed({ drinks: !drinks, any: !drinks || !gutChecks || !checkIns || !meals })
     setLog((shown) => {
       const kept = shown?.day === day ? shown : undefined
       return {
@@ -43,6 +58,7 @@ export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
         drinks: drinks ?? kept?.drinks,
         gutChecks: gutChecks ?? kept?.gutChecks,
         checkIns: checkIns ?? kept?.checkIns,
+        meals: meals ?? kept?.meals,
       }
     })
   }, [send])
@@ -93,9 +109,32 @@ export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
   const entries = log && newestFirst(log)
   const checkInDue = log?.checkIns && isDue(log.checkIns, log.day)
 
+  function pick(event: ChangeEvent<HTMLInputElement>) {
+    const photo = event.target.files?.[0]
+    if (!photo) return
+    onPhoto(photo)
+    void navigate('/meals/new')
+  }
+
   return (
     <>
       <h1>Today</h1>
+      <div className="pickers">
+        <label className="button">
+          Take photo
+          <input type="file" accept="image/*" capture="environment" onChange={pick} />
+        </label>
+        <label className="button">
+          Choose photo
+          <input type="file" accept="image/*" onChange={pick} />
+        </label>
+      </div>
+      {savedElsewhere && (
+        <p role="status">
+          Saved in the log of {dayText(savedElsewhere.day, { dateStyle: 'full' })}.{' '}
+          <Link to={`/meals/${savedElsewhere.id}`}>Edit</Link>
+        </p>
+      )}
       <div className="counters">
         <section className="counter">
           <h2>Coffee</h2>
@@ -141,9 +180,11 @@ export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
         </>
       )}
       {entries?.length === 0 && !failed.any && <p>Nothing logged yet.</p>}
-      {entries?.map(({ id, time, lines }) => (
+      {entries?.map(({ id, time, lines, meal }) => (
         <article key={id} className="entry">
-          <div>
+          {meal && <MealPhoto send={send} meal={meal} />}
+          <div className="what">
+            {meal && <strong>{meal.name ?? 'Meal'}</strong>}
             {lines.map((line) => (
               <div key={line}>{line}</div>
             ))}
@@ -151,14 +192,25 @@ export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
           <time dateTime={time}>
             {new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </time>
+          {meal && (
+            <button
+              type="button"
+              aria-label={`Edit ${meal.name ?? 'Meal'}`}
+              onClick={() => navigate(`/meals/${meal.id}`)}
+            >
+              Edit
+            </button>
+          )}
         </article>
       ))}
     </>
   )
 }
 
-function newestFirst({ day, drinks = [], gutChecks = [], checkIns = [] }: Log) {
-  return [
+type Entry = { id: string; time: string; lines: string[]; meal?: Meal }
+
+function newestFirst({ day, drinks = [], gutChecks = [], checkIns = [], meals = [] }: Log) {
+  const entries: Entry[] = [
     ...drinks.map((drink) => ({ id: drink.id, time: drink.had_at, lines: [NAMES[drink.kind]] })),
     ...gutChecks.map((check) => ({
       id: check.id,
@@ -172,5 +224,12 @@ function newestFirst({ day, drinks = [], gutChecks = [], checkIns = [] }: Log) {
         time: checkIn.measured_at,
         lines: [checkInText(checkIn)],
       })),
-  ].sort((a, b) => Date.parse(b.time) - Date.parse(a.time))
+    ...meals.map((meal) => ({
+      id: meal.id,
+      time: meal.eaten_at,
+      lines: [meal.foods.join(', '), meal.ingredients.join(', ')].filter(Boolean),
+      meal,
+    })),
+  ]
+  return entries.sort((a, b) => Date.parse(b.time) - Date.parse(a.time))
 }

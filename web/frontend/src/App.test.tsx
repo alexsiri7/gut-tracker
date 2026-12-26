@@ -438,3 +438,96 @@ test('when only check-ins fail to load, Today does not say whether one is due', 
   screen.getByRole('link', { name: 'Weekly check-in' })
   await button('Add coffee')
 })
+
+test('a corrected meal keeps its time and offset, and survives a save the server refuses', async () => {
+  const meal = {
+    id: 'm1',
+    name: 'Soup',
+    foods: ['Leek'],
+    ingredients: ['Onion'],
+    eaten_at: '2026-01-01T23:15:42Z',
+    // No phone is ever at this offset, so it cannot be the one that runs this test.
+    utc_offset_minutes: 61,
+  }
+  const saves: unknown[] = []
+  serverAnswers(async (path, init) => {
+    if (init.method === 'PUT') {
+      saves.push([path, JSON.parse(String(init.body))])
+      return new Response(null, { status: saves.length === 1 ? 503 : 204 })
+    }
+    if (path === '/api/meals/m1') return new Response(JSON.stringify(meal))
+    if (path === '/api/meals/m1/photo') return new Response('', { status: 404 })
+    return new Response(path === '/api/me' ? '{}' : '[]')
+  })
+  open('/meals/m1', SESSION)
+  const food = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Add food' })
+  fireEvent.change(food, { target: { value: 'Bread' } })
+  ;(await button('Save')).click()
+  expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
+  expect(food.value).toBe('Bread')
+  ;(await button('Save')).click()
+  await screen.findByRole('heading', { name: 'Today' })
+  const { id: _id, ...details } = { ...meal, foods: ['Leek', 'Bread'] }
+  expect(saves).toEqual([
+    ['/api/meals/m1', details],
+    ['/api/meals/m1', details],
+  ])
+  // It counts on 2 January 2026, which Today does not list.
+  expect(screen.getByText(/^Saved in the log of/).textContent).toMatch(/2 January 2026|January 2, 2026/)
+  expect(screen.getByRole('link', { name: 'Edit' }).getAttribute('href')).toBe('/meals/m1')
+})
+
+const MEAL = {
+  id: 'm1',
+  name: 'Soup',
+  foods: ['Leek'],
+  ingredients: [],
+  eaten_at: '2026-01-01T12:00:00Z',
+  utc_offset_minutes: 0,
+}
+
+test('a corrected meal the server refuses after the user left says so', async () => {
+  let refuse = () => {}
+  const refused = new Promise<void>((resolve) => (refuse = resolve))
+  serverAnswers(async (path, init) => {
+    if (init.method === 'PUT') return refused.then(() => new Response('', { status: 503 }))
+    if (path === '/api/meals/m1/photo') return new Response('', { status: 404 })
+    return new Response(path === '/api/meals/m1' ? JSON.stringify(MEAL) : '[]')
+  })
+  open('/meals/m1', SESSION)
+  ;(await button('Save')).click()
+  await waitFor(() =>
+    expect(screen.getByRole('textbox', { name: 'Name' }).matches(':disabled')).toBe(true),
+  )
+  fireEvent.click(screen.getByRole('link', { name: 'Cancel' }))
+  await screen.findByText('Nothing logged yet.')
+  refuse()
+  expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
+})
+
+test('when only meals fail to load, the log says so and drinks still count', async () => {
+  serverAnswers(async (path) =>
+    path.startsWith('/api/meals') ? new Response('', { status: 503 }) : new Response('[]'),
+  )
+  open('/', SESSION)
+  await screen.findByText("Not all of today's log could be loaded.")
+  expect(screen.queryByText('Nothing logged yet.')).toBeNull()
+  await button('Add coffee')
+})
+
+test('a meal lists at most 50 foods, as the server allows', async () => {
+  const foods = Array.from({ length: 49 }, (_, index) => `Food ${index}`)
+  serverAnswers(async (path) =>
+    path === '/api/meals/m1/photo'
+      ? new Response('', { status: 404 })
+      : new Response(JSON.stringify({ ...MEAL, foods })),
+  )
+  open('/meals/m1', SESSION)
+  const food = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Add food' })
+  expect(food.disabled).toBe(false)
+  fireEvent.change(food, { target: { value: 'Bread' } })
+  fireEvent.submit(food.form!)
+  await screen.findByRole('button', { name: 'Remove Bread' })
+  expect(food.disabled).toBe(true)
+  screen.getByText('That is the most a meal can list.')
+})

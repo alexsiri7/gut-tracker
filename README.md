@@ -56,6 +56,8 @@ address. Postgres and storage policies enforce that, not the backend, so:
   functions are callable by any signed-in user, of the other apps too, until revoked from `public`.
 - Photos live in the private `gut-tracker-photos` bucket at `<user id>/<file name>`. Fetch them with
   the user's session. Never make public or signed URLs: they work for anyone who has the link.
+- A meal's photo is `<user id>/<meal id>.jpg`. The phone shrinks and re-encodes it before the upload,
+  which also removes the location stored in it.
 - The backend passes the user's own token on to Supabase. It never holds a service-role key.
 - Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`.
 - An entry stores its time and the phone's UTC offset then. Its day is derived from both, as in

@@ -133,6 +133,29 @@ def test_a_mistyped_check_in_is_refused(client_for, change, status):
         assert response.status_code == status
 
 
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        (httpx.Response(200, json={}), 204),
+        # Storage gives most refusals as a 400 that states the actual status.
+        (httpx.Response(400, json={"statusCode": "409"}), 204),
+        (httpx.Response(400, json={"statusCode": "403"}), 503),
+        (httpx.Response(400, json={"statusCode": "413"}), 503),
+        (httpx.Response(400, text="?"), 503),
+        (httpx.Response(500), 503),
+    ],
+)
+def test_a_photo_counts_as_stored_only_if_storage_has_it(client_for, answer, status):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return answer
+
+    address = "/api/meals/7c4c9d3e-0b51-4a4e-9a3f-5a5f0a7e3c11/photo"
+    with client_for(supabase) as client:
+        assert client.put(address, content=b"jpeg", headers=BEARER).status_code == status
+
+
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])
 def test_pages_get_the_app(client_for, page):
     with client_for(supabase_down) as client:

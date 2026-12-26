@@ -97,6 +97,7 @@ main {
 }
 
 .welcome button,
+.pickers .button,
 .save,
 .due,
 .counter .add {
@@ -128,6 +129,31 @@ main {
 
 .counter button {
   padding: 0 0.5rem;
+}
+
+.pickers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.pickers .button {
+  position: relative;
+}
+
+/* Not display: none, which would take them out of keyboard reach. */
+.pickers input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pickers .button:has(:focus-visible) {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .ratings {
@@ -179,10 +205,106 @@ main {
 
 .entry {
   display: flex;
-  justify-content: space-between;
-  gap: 1rem;
+  align-items: center;
+  gap: 0.75rem;
   padding: 0.75rem 0;
   border-bottom: 1px solid var(--line);
+}
+
+.what {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ingredients {
+  font-size: 0.875rem;
+}
+
+.photo {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 0.5rem;
+  font-size: 0.75rem;
+  text-align: center;
+  background: var(--bar);
+}
+
+.photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.entry .photo {
+  flex: none;
+  width: 4rem;
+  height: 4rem;
+}
+
+.meal .photo {
+  height: 12rem;
+  margin: 1rem 0;
+}
+
+.meal label {
+  display: block;
+  margin-top: 1rem;
+  font-weight: 600;
+}
+
+.meal input {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  font: inherit;
+  font-weight: 400;
+  color: inherit;
+  background: transparent;
+}
+
+.add-item {
+  display: flex;
+  align-items: end;
+  gap: 0.5rem;
+}
+
+.add-item label {
+  flex: 1;
+}
+
+.add-item button {
+  min-height: 48px;
+}
+
+.items {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.items li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.items button {
+  flex: none;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin-top: 1.5rem;
 }
 
 .measure {

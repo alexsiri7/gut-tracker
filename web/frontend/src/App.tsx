@@ -2,6 +2,7 @@ import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router'
 import { GutCheck } from './GutCheck'
+import { EditMeal, NewMeal } from './Meal'
 import { Today } from './Today'
 import type { OnSaveEndedAway } from './useSave'
 import { WeeklyCheckIn } from './WeeklyCheckIn'
@@ -69,6 +70,8 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
     setSavesAway(({ count }) => ({ count: count + 1, saved }))
     setAwayNoticeShown(true)
   }, [])
+  // Picked on Today, for the form of a new meal.
+  const [photo, setPhoto] = useState<File>()
 
   const send = useCallback<Send>(
     async (path, init) => {
@@ -138,7 +141,24 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
           </div>
         )}
         <Routes>
-          <Route path="/" element={<Today send={send} savesAway={savesAway.count} />} />
+          <Route
+            path="/"
+            element={<Today send={send} savesAway={savesAway.count} onPhoto={setPhoto} />}
+          />
+          <Route
+            path="/meals/new"
+            element={
+              photo ? (
+                <NewMeal send={send} onSaveEndedAway={onSaveEndedAway} photo={photo} />
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
+          <Route
+            path="/meals/:id"
+            element={<EditMeal send={send} onSaveEndedAway={onSaveEndedAway} />}
+          />
           <Route path="/suspects" element={<Tab title="Suspects" empty="No suspects yet." />} />
           <Route
             path="/gut-check/*"

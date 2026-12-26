@@ -157,11 +157,27 @@ class Phone:
 
     def rate_symptoms(self, *, bloating: int) -> None:
         with self._one_more_entry():
-            tap(self.page.get_by_role("link", name="Gut check"))
+            self.open_gut_check()
             for symptom, rating in {"Pain": 0, "Bloating": bloating, "Urgency": 0}.items():
-                ratings = self.page.get_by_role("radiogroup", name=symptom)
-                tap(ratings.get_by_role("radio", name=str(rating)))
+                self.rate(symptom, rating)
             self.save()
+
+    def open_gut_check(self) -> None:
+        tap(self.page.get_by_role("link", name="Gut check"))
+        expect(self.page.get_by_role("heading", name="Gut check")).to_be_visible()
+
+    def rate(self, symptom: str, rating: int) -> None:
+        ratings = self.page.get_by_role("radiogroup", name=symptom)
+        tap(ratings.get_by_role("radio", name=str(rating)))
+
+    def pick_stool_type(self, stool_type: int) -> None:
+        types = self.page.get_by_role("radiogroup", name="Bowel movement")
+        tap(types.get_by_role("radio", name=f"Type {stool_type}"))
+
+    def open_gp_page(self) -> None:
+        """From the gut check."""
+        tap(self.page.get_by_role("link", name="When to see a GP"))
+        expect(self.page.get_by_role("heading", name="When to see a GP")).to_be_visible()
 
     @property
     def check_in_due(self) -> Locator:

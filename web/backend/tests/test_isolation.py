@@ -12,7 +12,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from main import create_app
+from main import SCHEMA, create_app
 
 STACK = ("API_URL", "PUBLISHABLE_KEY", "DB_URL")
 if missing := [name for name in STACK if name not in os.environ]:
@@ -24,7 +24,7 @@ if missing := [name for name in STACK if name not in os.environ]:
 IMAGE = b"\xff\xd8\xff-meal"
 TABLES_WITHOUT_RLS = """
     select relname from pg_class
-    where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and not relrowsecurity
+    where relnamespace = 'gut_tracker'::regnamespace and relkind in ('r', 'p') and not relrowsecurity
 """
 
 
@@ -36,7 +36,11 @@ class Person:
 
 @pytest.fixture(scope="module")
 def supabase() -> Iterator[httpx.Client]:
-    headers = {"apikey": os.environ["PUBLISHABLE_KEY"]}
+    headers = {
+        "apikey": os.environ["PUBLISHABLE_KEY"],
+        "Accept-Profile": SCHEMA,
+        "Content-Profile": SCHEMA,
+    }
     with httpx.Client(base_url=os.environ["API_URL"], headers=headers, timeout=60) as client:
         yield client
 
@@ -62,7 +66,7 @@ def stranger(request: pytest.FixtureRequest, supabase: httpx.Client) -> dict[str
 
 def upload(supabase: httpx.Client, path: str, headers: dict[str, str]) -> httpx.Response:
     return supabase.post(
-        f"/storage/v1/object/photos/{path}",
+        f"/storage/v1/object/gut-tracker-photos/{path}",
         content=IMAGE,
         headers={**headers, "Content-Type": "image/jpeg"},
     )
@@ -77,19 +81,21 @@ def photo(supabase: httpx.Client, owner: Person) -> str:
 
 def list_folder(supabase: httpx.Client, folder: str, headers: dict[str, str]) -> list[str]:
     response = supabase.post(
-        "/storage/v1/object/list/photos", json={"prefix": folder}, headers=headers
+        "/storage/v1/object/list/gut-tracker-photos", json={"prefix": folder}, headers=headers
     )
     return [entry["name"] for entry in response.raise_for_status().json()]
 
 
 def sign_url(supabase: httpx.Client, photo: str, headers: dict[str, str]) -> httpx.Response:
     return supabase.post(
-        f"/storage/v1/object/sign/photos/{photo}", json={"expiresIn": 60}, headers=headers
+        f"/storage/v1/object/sign/gut-tracker-photos/{photo}",
+        json={"expiresIn": 60},
+        headers=headers,
     )
 
 
 def test_owner_reads_their_photo(supabase, owner, photo):
-    response = supabase.get(f"/storage/v1/object/photos/{photo}", headers=owner.headers)
+    response = supabase.get(f"/storage/v1/object/gut-tracker-photos/{photo}", headers=owner.headers)
     assert response.content == IMAGE
     assert list_folder(supabase, owner.id, owner.headers) == ["meal.jpg"]
 
@@ -99,7 +105,7 @@ def test_owner_reads_their_photo(supabase, owner, photo):
     ["object", "object/public", "object/authenticated", "object/info", "render/image/public"],
 )
 def test_stranger_gets_nothing_from_a_photo_address(supabase, photo, stranger, address):
-    response = supabase.get(f"/storage/v1/{address}/photos/{photo}", headers=stranger)
+    response = supabase.get(f"/storage/v1/{address}/gut-tracker-photos/{photo}", headers=stranger)
     assert response.is_client_error
     assert IMAGE not in response.content
 
@@ -114,7 +120,7 @@ def test_stranger_cannot_list_sign_or_add_photos(supabase, owner, photo, strange
 def test_tables_are_closed_until_granted(supabase, owner):
     with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
         assert db.execute(TABLES_WITHOUT_RLS).fetchall() == []
-        db.execute("create table public.probe as select 1 as id")
+        db.execute("create table gut_tracker.probe as select 1 as id")
         try:
             db.execute("notify pgrst, 'reload schema'")
             # The table check above must be able to fail.
@@ -123,7 +129,7 @@ def test_tables_are_closed_until_granted(supabase, owner):
             assert supabase.get("/rest/v1/probe").status_code == 401
             assert supabase.get("/rest/v1/probe", headers=owner.headers).status_code == 403
         finally:
-            db.execute("drop table public.probe")
+            db.execute("drop table gut_tracker.probe")
 
 
 def wait_until_known(supabase: httpx.Client) -> None:
@@ -138,6 +144,7 @@ def wait_until_known(supabase: httpx.Client) -> None:
 def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("SUPABASE_URL", os.environ["API_URL"])
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", os.environ["PUBLISHABLE_KEY"])
+    monkeypatch.setenv("ALLOWED_EMAILS", "@example.com")
     with TestClient(create_app()) as app:
         yield app
 
@@ -160,6 +167,26 @@ def test_stranger_cannot_read_add_or_remove_drinks(supabase, app, owner, strange
     assert planted.is_client_error
     supabase.delete("/rest/v1/drinks", params={"id": f"eq.{coffee}"}, headers=stranger)
     app.delete(f"/api/drinks/{coffee}", headers=stranger)
+    assert log() == before
+
+
+def test_stranger_cannot_read_or_add_gut_checks(supabase, app, owner, stranger):
+    def log() -> list[dict[str, str | int | None]]:
+        response = app.get("/api/gut-checks", params={"day": "2026-01-02"}, headers=owner.headers)
+        return response.raise_for_status().json()
+
+    answers = {"pain": None, "bloating": 2, "urgency": 0, "stool_type": 4}
+    check = {**answers, "checked_at": "2026-01-01T23:15:00Z", "utc_offset_minutes": 60}
+    app.post("/api/gut-checks", json=check, headers=owner.headers).raise_for_status()
+    before = log()
+    assert before[0].items() >= answers.items()
+
+    read = supabase.get("/rest/v1/gut_checks", headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    planted = supabase.post(
+        "/rest/v1/gut_checks", json={**check, "user_id": owner.id}, headers=stranger
+    )
+    assert planted.is_client_error
     assert log() == before
 
 
@@ -205,6 +232,26 @@ def test_stranger_cannot_read_or_change_weekly_measures(supabase, app, owner, st
         table, params={"user_id": f"eq.{owner.id}"}, json={"weight_kg": 50}, headers=stranger
     )
     assert check_ins(app, owner) == before
+
+
+@pytest.mark.parametrize(
+    "measures",
+    [
+        {"weight_kg": 19.9},
+        {"weight_kg": 400.1},
+        {"waist_cm": 29.9},
+        {"waist_cm": 300.1},
+        {"weight_kg": None, "waist_cm": None},
+    ],
+)
+def test_the_table_refuses_a_mistyped_or_empty_check_in(supabase, measures):
+    person = sign_up(supabase)
+    row = {"measured_at": "2026-03-04T08:00:00Z", "utc_offset_minutes": 60}
+    table = "/rest/v1/weekly_measures"
+    # Violating a check constraint is Postgres error 23514.
+    refused = supabase.post(table, json={**row, **measures}, headers=person.headers)
+    assert refused.json()["code"] == "23514"
+    supabase.post(table, json={**row, "weight_kg": 83.7}, headers=person.headers).raise_for_status()
 
 
 def test_a_week_keeps_its_last_check_in(supabase, app):

@@ -66,7 +66,7 @@ export function dayOfMarkedLoss(checkIns: CheckIn[]): string | undefined {
 
 /** Names only what was recorded, such as "Weight 83.7 kg, waist 94 cm". */
 export function checkInText(checkIn: CheckIn): string {
-  const text = (['weight_kg', 'waist_cm'] as const)
+  const text = (Object.keys(MEASURES) as Measure[])
     .filter((measure) => checkIn[measure] !== null)
     .map((measure) => `${MEASURES[measure].name} ${checkIn[measure]} ${MEASURES[measure].unit}`)
     .join(', ')

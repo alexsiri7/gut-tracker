@@ -18,6 +18,8 @@ from starlette.types import Scope
 from auth import AccessToken, CurrentUser, User, current_user
 
 HERE = Path(__file__).parent
+# The Supabase projects are shared with other apps. This one's tables are here.
+SCHEMA = "gut_tracker"
 
 # Every route that returns a user's data belongs on this router.
 signed_in = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
@@ -42,7 +44,11 @@ class Database:
 
     def __init__(self, request: Request, token: AccessToken) -> None:
         self.supabase: httpx.AsyncClient = request.app.state.supabase
-        self.headers = {"Authorization": f"Bearer {token}"}
+        self.headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept-Profile": SCHEMA,
+            "Content-Profile": SCHEMA,
+        }
 
     async def ask(
         self, method: str, table: str, headers: dict[str, str] | None = None, **options: Any
@@ -86,6 +92,48 @@ async def add_drink(drink: NewDrink, db: Db) -> None:
 @signed_in.delete("/drinks/{drink_id}", status_code=204)
 async def remove_drink(drink_id: UUID, db: Db) -> None:
     await db.ask("DELETE", "drinks", params={"id": f"eq.{drink_id}"})
+
+
+Rating = Annotated[int, Field(ge=0, le=3)]
+
+
+class Answers(BaseModel):
+    """What one gut check recorded. None is a symptom not rated, or no bowel movement."""
+
+    pain: Rating | None
+    bloating: Rating | None
+    urgency: Rating | None
+    stool_type: Annotated[int, Field(ge=1, le=7)] | None
+
+
+class NewGutCheck(Answers):
+    checked_at: AwareDatetime
+    utc_offset_minutes: UtcOffsetMinutes
+
+
+class GutCheck(Answers):
+    id: UUID
+    checked_at: AwareDatetime
+
+
+@signed_in.get("/gut-checks")
+async def list_gut_checks(day: date, db: Db) -> list[GutCheck]:
+    """The gut checks of one day of the phone's calendar, newest first."""
+    response = await db.ask(
+        "GET",
+        "gut_checks",
+        params={
+            "select": "id,pain,bloating,urgency,stool_type,checked_at",
+            "day": f"eq.{day}",
+            "order": "checked_at.desc,id.desc",
+        },
+    )
+    return response.json()
+
+
+@signed_in.post("/gut-checks", status_code=201, response_class=Response)
+async def add_gut_check(check: NewGutCheck, db: Db) -> None:
+    await db.ask("POST", "gut_checks", json=check.model_dump(mode="json"))
 
 
 class NewCheckIn(BaseModel):
@@ -149,6 +197,9 @@ def create_app(
 ) -> FastAPI:
     supabase_url = os.environ["SUPABASE_URL"]
     publishable_key = os.environ["SUPABASE_PUBLISHABLE_KEY"]
+    allowed_emails = os.environ["ALLOWED_EMAILS"].lower().split()
+    if not allowed_emails:
+        raise ValueError("ALLOWED_EMAILS is empty, so nobody could use the app")
     version_file = HERE / "VERSION"
     version = version_file.read_text().strip() if version_file.exists() else "dev"
 
@@ -158,6 +209,7 @@ def create_app(
             base_url=supabase_url, headers={"apikey": publishable_key}, transport=transport
         ) as client:
             app.state.supabase = client
+            app.state.allowed_emails = allowed_emails
             yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

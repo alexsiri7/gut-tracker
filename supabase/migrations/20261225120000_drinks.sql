@@ -1,5 +1,5 @@
 -- One tapped coffee, or one 250 ml glass of water.
-create table public.drinks (
+create table gut_tracker.drinks (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null default auth.uid() references auth.users on delete cascade,
   kind text not null check (kind in ('coffee', 'water')),
@@ -11,7 +11,7 @@ create table public.drinks (
   ) stored
 );
 
-alter table public.drinks enable row level security;
-create policy "drinks owner" on public.drinks to authenticated
+alter table gut_tracker.drinks enable row level security;
+create policy "drinks owner" on gut_tracker.drinks to authenticated
   using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
-grant select, insert, delete on public.drinks to authenticated;
+grant select, insert, delete on gut_tracker.drinks to authenticated;

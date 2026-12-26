@@ -1,9 +1,9 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
 import type { Send } from './App'
 import { dayText, localDay } from './days'
 import { getList } from './getList'
 import { Trend } from './Trend'
+import { type OnSaveEndedAway, useSave } from './useSave'
 import {
   capitalised,
   type CheckIn,
@@ -15,18 +15,36 @@ import {
   trend,
 } from './weeklyMeasures'
 
-export function WeeklyCheckIn({ send }: { send: Send }) {
-  const [checkIns, setCheckIns] = useState<CheckIn[]>()
+type Props = { send: Send; onSaveEndedAway: OnSaveEndedAway }
+
+export function WeeklyCheckIn({ send, onSaveEndedAway }: Props) {
+  const [loaded, setLoaded] = useState<{ day: string; checkIns: CheckIn[] }>()
   const [loadFailed, setLoadFailed] = useState(false)
+  const dayLoaded = useRef<string>(undefined)
 
   const load = useCallback(async () => {
+    const day = localDay(new Date())
+    dayLoaded.current = day
     setLoadFailed(false)
-    const loaded = await getList<CheckIn>(send, '/api/weekly-measures')
-    setCheckIns(loaded)
-    setLoadFailed(!loaded)
+    const checkIns = await getList<CheckIn>(send, '/api/weekly-measures')
+    if (dayLoaded.current !== day) return
+    setLoaded(checkIns && { day, checkIns })
+    setLoadFailed(!checkIns)
   }, [send])
 
-  useEffect(() => void load(), [load])
+  useEffect(() => {
+    // Reopened on another day, the form must start from that day's week. Within a day it keeps
+    // what the user typed.
+    function startAgainOnAnotherDay() {
+      if (document.visibilityState !== 'visible') return
+      if (dayLoaded.current === localDay(new Date())) return
+      setLoaded(undefined)
+      void load()
+    }
+    void load()
+    document.addEventListener('visibilitychange', startAgainOnAnotherDay)
+    return () => document.removeEventListener('visibilitychange', startAgainOnAnotherDay)
+  }, [load])
 
   return (
     <>
@@ -39,7 +57,14 @@ export function WeeklyCheckIn({ send }: { send: Send }) {
           </button>
         </>
       )}
-      {checkIns && <CheckInForm send={send} checkIns={checkIns} />}
+      {loaded && (
+        <CheckInForm
+          key={loaded.day}
+          send={send}
+          onSaveEndedAway={onSaveEndedAway}
+          checkIns={loaded.checkIns}
+        />
+      )}
     </>
   )
 }
@@ -54,21 +79,16 @@ export function GpSuggestion() {
   )
 }
 
-function CheckInForm({ send, checkIns }: { send: Send; checkIns: CheckIn[] }) {
-  const navigate = useNavigate()
+function CheckInForm({ send, onSaveEndedAway, checkIns }: Props & { checkIns: CheckIn[] }) {
   const thisWeek = checkInThisWeek(checkIns, localDay(new Date()))
   // A measure skipped this week stays blank: its last value is not this week's.
   const startingValue = (measure: Measure) =>
     String((thisWeek ? thisWeek[measure] : lastValue(checkIns, measure)) ?? '')
   const [weight, setWeight] = useState(() => startingValue('weight_kg'))
   const [waist, setWaist] = useState(() => startingValue('waist_cm'))
-  const [saving, setSaving] = useState(false)
-  const [unconfirmed, setUnconfirmed] = useState(false)
+  const { save, saving, unconfirmed } = useSave(onSaveEndedAway)
 
-  async function save(event: FormEvent) {
-    event.preventDefault()
-    setSaving(true)
-    setUnconfirmed(false)
+  async function put() {
     const now = new Date()
     const response = await send('/api/weekly-measures', {
       method: 'PUT',
@@ -80,13 +100,16 @@ function CheckInForm({ send, checkIns }: { send: Send; checkIns: CheckIn[] }) {
         utc_offset_minutes: -now.getTimezoneOffset(),
       }),
     })
-    if (response?.ok) return navigate('/')
-    setUnconfirmed(true)
-    setSaving(false)
+    return response?.ok ?? false
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    void save(put)
   }
 
   return (
-    <form onSubmit={save}>
+    <form onSubmit={submit}>
       {dayOfMarkedLoss(checkIns) && <GpSuggestion />}
       {thisWeek && (
         <p>
@@ -94,9 +117,11 @@ function CheckInForm({ send, checkIns }: { send: Send; checkIns: CheckIn[] }) {
           that check-in.
         </p>
       )}
-      <p>A blank field is skipped.</p>
-      <MeasureField measure="weight_kg" value={weight} onChange={setWeight} checkIns={checkIns} />
-      <MeasureField measure="waist_cm" value={waist} onChange={setWaist} checkIns={checkIns} />
+      <fieldset disabled={saving}>
+        <p>A blank field is skipped.</p>
+        <MeasureField measure="weight_kg" value={weight} onChange={setWeight} checkIns={checkIns} />
+        <MeasureField measure="waist_cm" value={waist} onChange={setWaist} checkIns={checkIns} />
+      </fieldset>
       {unconfirmed && <p role="alert">The server did not confirm that. Try again.</p>}
       <button className="save" disabled={saving || (weight === '' && waist === '')}>
         Save

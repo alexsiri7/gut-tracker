@@ -1,5 +1,5 @@
 -- One check-in per user and week. A null measure was skipped.
-create table public.weekly_measures (
+create table gut_tracker.weekly_measures (
   user_id uuid not null default auth.uid() references auth.users on delete cascade,
   weight_kg numeric(4, 1) check (weight_kg between 20 and 400),
   waist_cm numeric(4, 1) check (waist_cm between 30 and 300),
@@ -19,7 +19,7 @@ create table public.weekly_measures (
   check (num_nonnulls(weight_kg, waist_cm) > 0)
 );
 
-alter table public.weekly_measures enable row level security;
-create policy "weekly_measures owner" on public.weekly_measures to authenticated
+alter table gut_tracker.weekly_measures enable row level security;
+create policy "weekly_measures owner" on gut_tracker.weekly_measures to authenticated
   using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
-grant select, insert, update on public.weekly_measures to authenticated;
+grant select, insert, update on gut_tracker.weekly_measures to authenticated;

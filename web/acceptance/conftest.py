@@ -78,6 +78,7 @@ def address(all_internet: Internet) -> Iterator[str]:
         **os.environ,
         "SUPABASE_URL": os.environ["API_URL"],
         "SUPABASE_PUBLISHABLE_KEY": os.environ["PUBLISHABLE_KEY"],
+        "ALLOWED_EMAILS": "@example.com",
         "HTTPS_PROXY": all_internet.address,
         "SSL_CERT_FILE": str(all_internet.certificate),
     }

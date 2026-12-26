@@ -14,7 +14,6 @@ CURRY = Dish("Chicken tikka", foods=("Curry", "Rice", "Milk"), visible=("Onion",
 PASTA = Dish("Pasta al pomodoro", foods=("Spaghetti",), hidden=("Garlic",))
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_meal_photographed(phone, recognition, photo):
     recognition.sees(CURRY)
     phone.at(at("12:35"))
@@ -41,7 +40,6 @@ def test_earlier_photo_chosen(phone, photo):
     expect(phone.entries).not_to_contain_text("12:35")
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_several_foods_in_one_photo(phone, recognition, photo):
     recognition.sees(CURRY)
     phone.take_photo(photo)
@@ -49,7 +47,6 @@ def test_several_foods_in_one_photo(phone, recognition, photo):
         expect(phone.listed(food)).to_be_visible()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_wrong_suggestion(phone, recognition, photo):
     recognition.sees(CURRY)
     phone.take_photo(photo)
@@ -89,7 +86,6 @@ def test_corrected_later(phone, photo):
     expect(phone.suspect("Onion")).to_be_hidden()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_saved_before_recognition_ends(phone, recognition, photo):
     recognition.sees(CURRY)
     recognition.hold()
@@ -114,7 +110,6 @@ def test_saved_before_recognition_ends(phone, recognition, photo):
     phone.eventually(foods_filled_in)
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_edited_before_recognition_ends(phone, recognition, photo):
     recognition.sees(CURRY)
 
@@ -143,7 +138,6 @@ def test_edited_before_recognition_ends(phone, recognition, photo):
     expect(phone.listed("Rice")).to_be_hidden()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_shown_and_saved(phone, recognition, photo):
     recognition.sees(CURRY)
     phone.take_photo(photo)
@@ -156,7 +150,6 @@ def test_shown_and_saved(phone, recognition, photo):
     expect(phone.not_checked(meal)).to_be_hidden()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_correct_result_accepted_later(phone, recognition, photo):
     recognition.sees(CURRY)
     recognition.hold()
@@ -174,7 +167,6 @@ def test_correct_result_accepted_later(phone, recognition, photo):
     expect(phone.not_checked(meal)).to_be_hidden()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_hidden_ingredient_confirmed(phone, recognition, photo):
     recognition.sees(PASTA)
     phone.take_photo(photo)
@@ -187,7 +179,6 @@ def test_hidden_ingredient_confirmed(phone, recognition, photo):
     expect(phone.unconfirmed(meal, "Garlic")).to_be_hidden()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_hidden_ingredient_unanswered(phone, recognition, photo):
     recognition.sees(PASTA)
     phone.take_photo(photo)
@@ -197,6 +188,18 @@ def test_hidden_ingredient_unanswered(phone, recognition, photo):
     phone.open_today()
     meal = phone.entry("Pasta al pomodoro")
     expect(phone.unconfirmed(meal, "Garlic")).to_be_visible()
+
+
+def test_recognised_after_an_outage(phone, recognition, photo):
+    recognition.hold()
+    phone.take_photo(photo)
+    phone.save()
+    recognition.finish()
+    phone.open_today()
+    expect(phone.entries).to_contain_text("Foods not recognised yet")
+
+    recognition.sees(CURRY)
+    phone.eventually(lambda: expect(phone.entry("Chicken tikka")).to_contain_text("Curry"))
 
 
 def test_recognition_fails(phone, photo):

@@ -38,7 +38,6 @@ def test_signed_out_visitor(phone, browser: Browser, photo):
         expect(page.get_by_text(MEAL)).to_be_hidden()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_photo_recognised(new_phone, recognition, google, photo):
     recognition.sees(Dish("Chicken tikka", foods=("Curry",)))
 
@@ -168,6 +167,8 @@ def asks_for_sleep(google: Google, refresh_sleep: Callable[[], None]) -> bool:
 
 def requests_for_health_data(phone: Phone) -> list[Request]:
     """What Today asks for to show the meal and its photo."""
+    # An answer to the page before would be among these, but its content is gone once that page is.
+    phone.page.goto("about:blank")
     responses: list[Response] = []
     phone.page.on("response", responses.append)
     phone.open_today()

@@ -181,7 +181,7 @@ test('reopened while a tap is loading its result, undo waits for the newest log'
   const loads: ((drinks: object[]) => void)[] = []
   let tapped = false
   const answer = serverAnswers(async (path, init) => {
-    if (init.method === 'POST') {
+    if (path === '/api/drinks' && init.method === 'POST') {
       tapped = true
       return new Response('', { status: 201 })
     }
@@ -224,8 +224,8 @@ function serverThatWaits() {
   let answerWith = (_status: number) => {}
   const answer = new Promise<number>((resolve) => (answerWith = resolve))
   const posted: unknown[] = []
-  const fetch = serverAnswers(async (_path, init) => {
-    if (init.method !== 'POST') return new Response('[]')
+  const fetch = serverAnswers(async (path, init) => {
+    if (init.method !== 'POST' || path === '/api/meals/recognition') return new Response('[]')
     posted.push(JSON.parse(String(init.body)))
     return new Response(null, { status: await answer })
   })
@@ -476,6 +476,15 @@ test('when only check-ins fail to load, Today does not say whether one is due', 
   await button('Add coffee')
 })
 
+const NOTHING_RECOGNISED = {
+  portion: null,
+  unchecked_foods: [],
+  unchecked_ingredients: [],
+  unconfirmed_ingredients: [],
+  awaiting_recognition: false,
+  removed_items: [],
+}
+
 test('a corrected meal keeps its time and offset, and survives a save the server refuses', async () => {
   const meal = {
     id: 'm1',
@@ -485,6 +494,7 @@ test('a corrected meal keeps its time and offset, and survives a save the server
     eaten_at: '2026-01-01T23:15:42Z',
     // No phone is ever at this offset, so it cannot be the one that runs this test.
     utc_offset_minutes: 61,
+    ...NOTHING_RECOGNISED,
   }
   const saves: unknown[] = []
   serverAnswers(async (path, init) => {
@@ -521,7 +531,41 @@ const MEAL = {
   ingredients: [],
   eaten_at: '2026-01-01T12:00:00Z',
   utc_offset_minutes: 0,
+  ...NOTHING_RECOGNISED,
 }
+
+/** Today with a tapped coffee and one meal, and the changes it asks for. */
+function openTodayWith(meal: object) {
+  const changes: unknown[] = []
+  serverAnswers(async (path, init) => {
+    if (init.method === 'PUT') changes.push([path, JSON.parse(String(init.body))])
+    if (init.method === 'DELETE') changes.push([path])
+    if (path.startsWith('/api/drinks')) return new Response(JSON.stringify([COFFEE]))
+    if (path.startsWith('/api/meals?')) return new Response(JSON.stringify([meal]))
+    return new Response(path === '/api/me' ? '{}' : '[]')
+  })
+  open('/', SESSION)
+  return changes
+}
+
+test('undo takes one coffee out of a later meal, and leaves the rest unchecked', async () => {
+  const recognised = { ...MEAL, unchecked_foods: ['Coffee', 'Cake', 'Coffee'] }
+  const eaten_at = '2026-03-01T09:00:00Z'
+  const changes = openTodayWith({ ...recognised, eaten_at, id: 'm1', coffees: 2, glasses_of_water: 0 })
+  const undo = await button('Undo coffee')
+  expect(screen.getByRole('status', { name: 'Coffees' }).textContent).toBe('3')
+  undo.click()
+  await waitFor(() => expect(changes).toHaveLength(1))
+  const { id: _id, ...details } = { ...recognised, eaten_at, unchecked_foods: ['Cake', 'Coffee'] }
+  expect(changes).toEqual([['/api/meals/m1', details]])
+})
+
+test('undo removes a tapped coffee that is later than the one of a meal', async () => {
+  const eaten_at = '2026-03-01T07:00:00Z'
+  const changes = openTodayWith({ ...MEAL, eaten_at, foods: ['Coffee'], coffees: 1, glasses_of_water: 0 })
+  ;(await button('Undo coffee')).click()
+  await waitFor(() => expect(changes).toEqual([['/api/drinks/c1']]))
+})
 
 test('a corrected meal the server refuses after the user left says so', async () => {
   let refuse = () => {}

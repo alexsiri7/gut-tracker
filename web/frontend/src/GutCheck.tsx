@@ -1,6 +1,7 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import { Link, Route, Routes } from 'react-router'
 import type { Send } from './App'
+import { Choices } from './Choices'
 import { type OnSaveEndedAway, useSave } from './useSave'
 
 const SYMPTOMS = ['pain', 'bloating', 'urgency'] as const
@@ -125,34 +126,6 @@ export function GutCheck(props: { send: Send; onSaveEndedAway: OnSaveEndedAway }
       <Route path="when-to-see-a-gp" element={<WhenToSeeAGp />} />
       <Route path="*" element={form} />
     </Routes>
-  )
-}
-
-function Choices<Value extends number | null>(props: {
-  title: string
-  layout: 'ratings' | 'types'
-  options: { value: Value; label: string }[]
-  picked: Value | null
-  onPick: (value: Value) => void
-}) {
-  const id = useId()
-  return (
-    <section>
-      <h2 id={id}>{props.title}</h2>
-      <div role="radiogroup" aria-labelledby={id} className={props.layout}>
-        {props.options.map(({ value, label }) => (
-          <label key={label}>
-            <input
-              type="radio"
-              name={id}
-              checked={props.picked === value}
-              onChange={() => props.onPick(value)}
-            />
-            {label}
-          </label>
-        ))}
-      </div>
-    </section>
   )
 }
 

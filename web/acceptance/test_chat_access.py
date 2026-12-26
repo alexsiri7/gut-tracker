@@ -73,7 +73,7 @@ def test_assistant_asks_about_onion(phone, assistant, photo):
     assert assistant.read_suspects()["Onion"] == on_screen
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8 and #11")
+@pytest.mark.xfail(raises=AssertionError, reason="#11")
 def test_unconfirmed_garlic(phone, assistant, recognition, photo):
     recognition.sees(Dish("Pasta al pomodoro", foods=("Spaghetti",), hidden=("Garlic",)))
     recognition.hold()

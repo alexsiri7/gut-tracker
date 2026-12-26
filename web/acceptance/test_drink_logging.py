@@ -3,7 +3,6 @@
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
-import pytest
 from playwright.sync_api import expect
 
 from clock import at, day
@@ -62,7 +61,6 @@ def test_day_is_the_phones(new_phone):
     expect(phone.coffees).to_have_text("0")
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_coffee_photographed(phone, recognition, photo):
     phone.at(at("10:00", days_ago=1))
     phone.add_coffee()

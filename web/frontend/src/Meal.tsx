@@ -1,18 +1,46 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import type { Send } from './App'
+import { Choices } from './Choices'
 import { localDay } from './days'
 import { type OnSaveEndedAway, useSave } from './useSave'
 
-export type Meal = {
-  id: string
+type Portion = 'small' | 'medium' | 'large'
+
+/** What the user can save of a meal. */
+type MealDetails = {
   /** null when the user has not named it. */
   name: string | null
   foods: string[]
   ingredients: string[]
   eaten_at: string
   utc_offset_minutes: number
+  /** null when it is not known. */
+  portion: Portion | null
+  /** Recognised, but not looked at by the user yet. */
+  unchecked_foods: string[]
+  unchecked_ingredients: string[]
+  /** Likely, but a photo cannot show them. They do not count as eaten. */
+  unconfirmed_ingredients: string[]
+  /** Saved before its photo was recognised, which fills it in later. */
+  awaiting_recognition: boolean
+  /** What the user removed while awaiting recognition, which does not restore it. */
+  removed_items: string[]
 }
+
+export type Meal = MealDetails & {
+  id: string
+  /** How many of its foods are a coffee or a glass of water. The database counts them. */
+  coffees: number
+  glasses_of_water: number
+}
+
+/** What a photo shows, as the server recognised it. */
+type Dish = Pick<Meal, 'name' | 'portion' | 'foods'> & {
+  visible_ingredients: string[]
+  hidden_ingredients: string[]
+}
+type Recognition = Dish | 'running' | 'failed'
 
 /** A meal saved under another day than the phone's, which Today therefore does not list. */
 export type SavedElsewhere = { id: string; day: string }
@@ -21,23 +49,60 @@ const LONGEST_EDGE = 1600
 // The limits of the meals table.
 const LONGEST_TEXT = 100
 const MOST_ITEMS = 50
+export const RECOGNITION_TIMEOUT = 60_000
+
+const PORTIONS: { value: Portion | null; label: string }[] = [
+  { value: 'small', label: 'Small' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'large', label: 'Large' },
+  { value: null, label: 'Not set' },
+]
 
 type Props = { send: Send; onSaveEndedAway: OnSaveEndedAway }
 
 export function NewMeal({ photo, ...props }: Props & { photo: File }) {
+  const { send } = props
   const [meal] = useState<Meal>(() => ({
     id: crypto.randomUUID(),
     name: null,
     foods: [],
     ingredients: [],
     ...eatenAt(new Date()),
+    portion: null,
+    unchecked_foods: [],
+    unchecked_ingredients: [],
+    unconfirmed_ingredients: [],
+    awaiting_recognition: false,
+    removed_items: [],
+    coffees: 0,
+    glasses_of_water: 0,
   }))
   const [jpeg, setJpeg] = useState<Blob>()
   const [unreadable, setUnreadable] = useState(false)
+  const [recognition, setRecognition] = useState<Recognition>('running')
 
   useEffect(() => {
     shrink(photo).then(setJpeg, () => setUnreadable(true))
   }, [photo])
+
+  useEffect(() => {
+    if (!jpeg) return
+    const closed = new AbortController()
+    async function recognise() {
+      const response = await send('/api/recognitions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: jpeg,
+        signal: AbortSignal.any([closed.signal, AbortSignal.timeout(RECOGNITION_TIMEOUT)]),
+      })
+      const dish: Dish | 'failed' = response?.ok
+        ? await response.json().catch(() => 'failed')
+        : 'failed'
+      if (!closed.signal.aborted) setRecognition(dish)
+    }
+    void recognise()
+    return () => closed.abort()
+  }, [send, jpeg])
 
   if (unreadable) {
     return (
@@ -50,7 +115,15 @@ export function NewMeal({ photo, ...props }: Props & { photo: File }) {
       </>
     )
   }
-  return <MealForm {...props} title="New meal" meal={meal} newPhoto={jpeg ?? 'preparing'} />
+  return (
+    <MealForm
+      {...props}
+      title="New meal"
+      meal={meal}
+      newPhoto={jpeg ?? 'preparing'}
+      recognition={recognition}
+    />
+  )
 }
 
 export function EditMeal(props: Props) {
@@ -92,20 +165,52 @@ function MealForm(
     meal: Meal
     /** Only for a meal that is not saved yet. */
     newPhoto?: Blob | 'preparing'
+    recognition?: Recognition
   },
 ) {
-  const { send, meal, newPhoto } = props
+  const { send, meal, newPhoto, recognition } = props
+  const shown = accepted(meal)
   const [name, setName] = useState(meal.name ?? '')
   const [eaten, setEaten] = useState(() => localMinute(meal.eaten_at))
-  const [foods, setFoods] = useState(meal.foods)
-  const [ingredients, setIngredients] = useState(meal.ingredients)
+  const [foods, setFoods] = useState(shown.foods)
+  const [ingredients, setIngredients] = useState(shown.ingredients)
+  const [portion, setPortion] = useState(meal.portion)
+  const [likely, setLikely] = useState(meal.unconfirmed_ingredients)
+  // What the user took out of a list or answered no to.
+  const [removed, setRemoved] = useState(meal.removed_items)
   // Text typed in an "Add" field that is not in its list yet. Saving includes it.
   const [nextFood, setNextFood] = useState('')
   const [nextIngredient, setNextIngredient] = useState('')
   const { save, saving, unconfirmed } = useSave(props.onSaveEndedAway)
+  const questions = newItems(likely, ingredients, removed)
+  const awaiting = recognition === 'running' || meal.awaiting_recognition
 
-  async function put(path: string, type: string, body: BodyInit) {
-    const response = await send(path, { method: 'PUT', headers: { 'Content-Type': type }, body })
+  useEffect(() => {
+    if (typeof recognition === 'object') fillIn(recognition)
+  }, [recognition])
+
+  /** Adds what was recognised to what the user has entered by now, as the database does later. */
+  function fillIn(dish: Dish) {
+    setName((entered) => (entered.trim() ? entered : (dish.name ?? '')))
+    setPortion((picked) => picked ?? dish.portion)
+    setFoods([...foods, ...newItems(dish.foods, withItem(foods, nextFood), removed)])
+    const listed = withItem(ingredients, nextIngredient)
+    const visible = newItems(dish.visible_ingredients, listed, removed)
+    setIngredients([...ingredients, ...visible])
+    setLikely(newItems(dish.hidden_ingredients, [...listed, ...visible], removed))
+  }
+
+  async function putPhoto(jpeg: Blob) {
+    const response = await send(`/api/meals/${meal.id}/photo`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/jpeg' },
+      body: jpeg,
+    })
+    return response?.ok ?? false
+  }
+
+  async function putMeal(details: MealDetails) {
+    const response = await send(...mealRequest({ ...meal, ...details }))
     return response?.ok ?? false
   }
 
@@ -113,17 +218,22 @@ function MealForm(
     // Unless the user changes it, the time keeps its offset, and so its day, in another time zone.
     const { eaten_at, utc_offset_minutes } =
       eaten === localMinute(meal.eaten_at) ? meal : eatenAt(new Date(eaten))
-    const details: Omit<Meal, 'id'> = {
+    const allIngredients = withItem(ingredients, nextIngredient)
+    const details: MealDetails = {
       name: name.trim() || null,
       foods: withItem(foods, nextFood),
-      ingredients: withItem(ingredients, nextIngredient),
+      ingredients: allIngredients,
       eaten_at,
       utc_offset_minutes,
+      portion,
+      unchecked_foods: [],
+      unchecked_ingredients: [],
+      unconfirmed_ingredients: newItems(questions, allIngredients, []),
+      awaiting_recognition: awaiting,
+      removed_items: awaiting ? removed : [],
     }
-    const address = `/api/meals/${meal.id}`
     const putAll = async () =>
-      (!(newPhoto instanceof Blob) || (await put(`${address}/photo`, 'image/jpeg', newPhoto))) &&
-      (await put(address, 'application/json', JSON.stringify(details)))
+      (!(newPhoto instanceof Blob) || (await putPhoto(newPhoto))) && (await putMeal(details))
     const day = dayAt(eaten_at, utc_offset_minutes)
     const elsewhere: SavedElsewhere | null =
       day === localDay(new Date()) ? null : { id: meal.id, day }
@@ -139,6 +249,7 @@ function MealForm(
         ) : (
           <MealPhoto send={send} meal={meal} />
         )}
+        <p role="status">{statusText(meal, recognition)}</p>
         <label>
           Name
           <input
@@ -155,20 +266,43 @@ function MealForm(
             onChange={(event) => setEaten(event.target.value)}
           />
         </label>
+        <Choices
+          title="Portion"
+          layout="ratings"
+          options={PORTIONS}
+          picked={portion}
+          onPick={setPortion}
+        />
         <Items
           label="Add food"
           items={foods}
+          full={foods.length >= MOST_ITEMS}
           onItems={setFoods}
+          onRemoved={(food) => setRemoved(withItem(removed, food))}
           next={nextFood}
           onNext={setNextFood}
         />
         <Items
           label="Add ingredient"
           items={ingredients}
+          full={ingredients.length + questions.length >= MOST_ITEMS}
           onItems={setIngredients}
+          onRemoved={(ingredient) => setRemoved(withItem(removed, ingredient))}
           next={nextIngredient}
           onNext={setNextIngredient}
         />
+        {questions.length > 0 && <p>The photo cannot show these. Did the meal contain them?</p>}
+        {questions.map((ingredient) => (
+          <div key={ingredient} role="group" aria-label={`${ingredient}?`} className="question">
+            <span>{ingredient}?</span>
+            <button type="button" onClick={() => setIngredients([...ingredients, ingredient])}>
+              Yes
+            </button>
+            <button type="button" onClick={() => setRemoved([...removed, ingredient])}>
+              No
+            </button>
+          </div>
+        ))}
         {unconfirmed && (
           <p role="alert">The server did not confirm that. Tap Save to try again.</p>
         )}
@@ -193,16 +327,24 @@ function MealForm(
 function Items(props: {
   label: string
   items: string[]
+  full: boolean
   onItems: (items: string[]) => void
+  onRemoved: (item: string) => void
   next: string
   onNext: (text: string) => void
 }) {
-  const full = props.items.length >= MOST_ITEMS
+  const { items, full } = props
 
   function add(event: FormEvent) {
     event.preventDefault()
-    props.onItems(withItem(props.items, props.next))
+    props.onItems(withItem(items, props.next))
     props.onNext('')
+  }
+
+  // By position, since a meal lists each of its coffees.
+  function remove(position: number) {
+    props.onItems(items.filter((_, other) => other !== position))
+    props.onRemoved(items[position]!)
   }
 
   return (
@@ -223,13 +365,13 @@ function Items(props: {
       </form>
       {full && <p>That is the most a meal can list.</p>}
       <ul className="items">
-        {props.items.map((item) => (
-          <li key={item}>
+        {items.map((item, position) => (
+          <li key={position}>
             {item}
             <button
               type="button"
               aria-label={`Remove ${item}`}
-              onClick={() => props.onItems(props.items.filter((other) => other !== item))}
+              onClick={() => remove(position)}
             >
               Remove
             </button>
@@ -293,6 +435,47 @@ function withItem(items: string[], text: string): string[] {
   const item = text.trim()
   const listed = items.some((other) => other.toLowerCase() === item.toLowerCase())
   return !item || listed ? items : [...items, item]
+}
+
+/** The suggestions that are neither listed nor removed, as many as there is room for. */
+function newItems(suggested: string[], listed: string[], removed: string[]): string[] {
+  const known = new Set([...listed, ...removed].map((item) => item.toLowerCase()))
+  return suggested
+    .filter((item) => !known.has(item.toLowerCase()))
+    .slice(0, Math.max(0, MOST_ITEMS - listed.length))
+}
+
+/** The meal once the user has looked at what was recognised in it. */
+export function accepted(meal: Meal): Meal {
+  return {
+    ...meal,
+    foods: [...meal.foods, ...meal.unchecked_foods],
+    ingredients: [...meal.ingredients, ...meal.unchecked_ingredients],
+    unchecked_foods: [],
+    unchecked_ingredients: [],
+  }
+}
+
+export function isUnchecked(meal: Meal): boolean {
+  return meal.unchecked_foods.length + meal.unchecked_ingredients.length > 0
+}
+
+/** The request that replaces a saved meal with this one. */
+export function mealRequest({ id, coffees: _, glasses_of_water: __, ...details }: Meal) {
+  const init: RequestInit = {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(details satisfies MealDetails),
+  }
+  return [`/api/meals/${id}`, init] as const
+}
+
+function statusText(meal: Meal, recognition?: Recognition): string {
+  if (recognition === 'running') return 'Recognising the photo. You can save already.'
+  if (recognition === 'failed') return 'The photo could not be recognised. Add foods by hand.'
+  if (recognition?.foods.length === 0) return 'No food was recognised. Add foods by hand.'
+  if (meal.awaiting_recognition) return 'Foods will be filled in later.'
+  return isUnchecked(meal) ? 'Not checked yet. Saving accepts these.' : ''
 }
 
 function eatenAt(time: Date): Pick<Meal, 'eaten_at' | 'utc_offset_minutes'> {

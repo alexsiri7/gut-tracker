@@ -1,7 +1,8 @@
 import { AuthError, type AuthChangeEvent, type Session } from '@supabase/supabase-js'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { App, type Auth } from './App'
+import { type CheckIn, dayOfMarkedLoss } from './weeklyMeasures'
 
 const SESSION: Session = {
   access_token: 'token',
@@ -48,11 +49,11 @@ function serverAnswers(answer: (path: string, init: RequestInit) => Promise<Resp
 
 const COFFEE = { id: 'c1', kind: 'coffee', had_at: '2026-03-01T08:10:00Z' }
 
-/** Answers the requests to /api/drinks with `drinks`, and has no gut checks. */
+/** Answers the requests to /api/drinks with `drinks`, and has nothing else logged. */
 function serverWithDrinks(drinks: (path: string, init: RequestInit) => Response) {
   return serverAnswers(async (path, init) => {
     if (path.startsWith('/api/drinks')) return drinks(path, init)
-    return new Response(path.startsWith('/api/gut-checks') ? '[]' : '{}')
+    return new Response(path === '/api/me' ? '{}' : '[]')
   })
 }
 
@@ -276,7 +277,7 @@ test('a gut check whose save ends on Today joins the log', async () => {
 test('when only gut checks fail to load, the log says so and drinks still count', async () => {
   serverAnswers(async (path) => {
     if (path.startsWith('/api/gut-checks')) return new Response('', { status: 503 })
-    return new Response(path.startsWith('/api/drinks') ? JSON.stringify([COFFEE]) : '{}')
+    return new Response(path.startsWith('/api/drinks') ? JSON.stringify([COFFEE]) : '[]')
   })
   open('/', SESSION)
   await screen.findByText("Not all of today's log could be loaded.")
@@ -309,4 +310,131 @@ test('a gut check keeps its answers through the GP page and a save the server re
   ;(await button('Save')).click()
   expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
   expect(bloating('2 Moderate').checked).toBe(true)
+})
+
+function checkIn(week: string, weight: number | null, waist: number | null): CheckIn {
+  return {
+    week,
+    day: week,
+    weight_kg: weight,
+    waist_cm: waist,
+    measured_at: `${week}T08:00:00Z`,
+  }
+}
+
+test('a measure skipped this week stays blank, also after a save the server refuses', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 2, 11, 12) })
+  const saved = [checkIn('2026-03-09', 83.7, null), checkIn('2026-03-02', 84, 94)]
+  const fetch = serverAnswers(async (path, init) => {
+    if (init.method === 'PUT') return new Response('', { status: 503 })
+    return new Response(JSON.stringify(path === '/api/weekly-measures' ? saved : {}))
+  })
+  open('/weekly-check-in', SESSION)
+  const weight = await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Weight (kg)' })
+  const waist = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Waist (cm)' })
+  expect([weight.value, waist.value]).toEqual(['83.7', ''])
+  ;(await button('Lower weight')).click()
+  ;(await button('Save')).click()
+  expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
+  expect([weight.value, waist.value]).toEqual(['83.6', ''])
+  const put = fetch.mock.calls.find(([, init]) => init.method === 'PUT')
+  expect(JSON.parse(String(put?.[1].body))).toMatchObject({ weight_kg: 83.6, waist_cm: null })
+})
+
+test('a marked loss counts from the weights of the last six months', () => {
+  const now = checkIn('2026-09-07', 79.8, null)
+  expect(dayOfMarkedLoss([now, checkIn('2026-03-09', 84, null)])).toBe('2026-09-07')
+  expect(dayOfMarkedLoss([now, checkIn('2026-03-02', 84, null)])).toBeUndefined()
+})
+
+/** The weekly check-in screen, opened on 11 March 2026 with these earlier check-ins. */
+function openCheckIn(saved: () => CheckIn[]) {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 2, 11, 12) })
+  const fetch = serverAnswers(async (path) =>
+    new Response(JSON.stringify(path === '/api/weekly-measures' ? saved() : {})),
+  )
+  open('/weekly-check-in', SESSION)
+  const field = (name: string) => screen.findByRole<HTMLInputElement>('spinbutton', { name })
+  return {
+    weight: () => field('Weight (kg)'),
+    waist: () => field('Waist (cm)'),
+    loads: () => fetch.mock.calls.filter(([path]) => path === '/api/weekly-measures'),
+    puts: () => fetch.mock.calls.filter(([, init]) => init.method === 'PUT'),
+  }
+}
+
+function reopenPhone() {
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+test('in a new week, a measure skipped last time starts from its last value', async () => {
+  const { weight, waist } = openCheckIn(() => [
+    checkIn('2026-03-02', 83.7, null),
+    checkIn('2026-02-23', 84, 94),
+  ])
+  expect((await weight()).value).toBe('83.7')
+  expect((await waist()).value).toBe('94')
+})
+
+test('left open into the next week, the check-in starts again from that week', async () => {
+  const { weight, waist, loads } = openCheckIn(() => [
+    checkIn('2026-03-09', 83.7, null),
+    checkIn('2026-03-02', 84, 94),
+  ])
+  await screen.findByText(/You checked in this week/)
+  fireEvent.change(await weight(), { target: { value: '83' } })
+  reopenPhone()
+  await new Promise((resolve) => setTimeout(resolve))
+  // Loading again would take the form, and what was typed, off the screen.
+  expect(loads()).toHaveLength(1)
+  expect((await weight()).value).toBe('83')
+
+  vi.setSystemTime(new Date(2026, 2, 16, 8))
+  reopenPhone()
+  await waitFor(() => expect(screen.queryByText(/You checked in this week/)).toBeNull())
+  expect((await weight()).value).toBe('83.7')
+  expect((await waist()).value).toBe('94')
+})
+
+test.each([
+  ['19.9', '94'],
+  ['400.1', '94'],
+  ['83.75', '94'],
+  ['83.7', '29.9'],
+  ['83.7', '300.1'],
+  ['83.7', '94.05'],
+])('the form refuses a weight of %s with a waist of %s', async (weightText, waistText) => {
+  const { weight, waist, puts } = openCheckIn(() => [])
+  fireEvent.change(await weight(), { target: { value: '83.7' } })
+  fireEvent.change(await waist(), { target: { value: '94' } })
+  fireEvent.change(await weight(), { target: { value: weightText } })
+  fireEvent.change(await waist(), { target: { value: waistText } })
+  ;(await button('Save')).click()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(puts()).toEqual([])
+})
+
+test('a check-in with both measures skipped cannot be saved', async () => {
+  const { weight } = openCheckIn(() => [])
+  await weight()
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+})
+
+test('the steppers stop at the limits', async () => {
+  const { weight, waist } = openCheckIn(() => [checkIn('2026-03-02', 20, 300)])
+  const [weightField, waistField] = [await weight(), await waist()]
+  ;(await button('Lower weight')).click()
+  ;(await button('Raise waist')).click()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect([weightField.value, waistField.value]).toEqual(['20', '300'])
+})
+
+test('when only check-ins fail to load, Today does not say whether one is due', async () => {
+  serverAnswers(async (path) =>
+    path === '/api/weekly-measures' ? new Response('', { status: 503 }) : new Response('[]'),
+  )
+  open('/', SESSION)
+  await screen.findByText("Not all of today's log could be loaded.")
+  screen.getByRole('link', { name: 'Weekly check-in' })
+  await button('Add coffee')
 })

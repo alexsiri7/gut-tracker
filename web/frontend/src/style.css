@@ -98,6 +98,7 @@ main {
 
 .welcome button,
 .save,
+.due,
 .counter .add {
   min-height: 48px;
   color: var(--on-accent);
@@ -184,11 +185,86 @@ main {
   border-bottom: 1px solid var(--line);
 }
 
+.measure {
+  margin: 1.5rem 0;
+}
+
+.measure label {
+  font-weight: 600;
+}
+
+.stepper {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.stepper button {
+  min-width: 48px;
+}
+
+.stepper input {
+  min-width: 0;
+  min-height: 48px;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  font: inherit;
+  font-size: 1.25rem;
+  text-align: center;
+  color: inherit;
+  background: transparent;
+}
+
+/* The stepper buttons replace the browser's own. */
+.stepper input::-webkit-inner-spin-button {
+  appearance: none;
+}
+
+.trend {
+  display: block;
+  width: 100%;
+  max-width: 24rem;
+}
+
+.trend polyline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.trend circle {
+  fill: var(--accent);
+}
+
+.trend text {
+  /* Keeps a value readable where the line crosses it. */
+  paint-order: stroke;
+  stroke: var(--page);
+  stroke-width: 4;
+  fill: var(--text);
+  font-size: 12px;
+  text-anchor: middle;
+}
+
+.notice {
+  padding: 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: 0.5rem;
+  background: var(--bar);
+}
+
 .entry time {
   flex: none;
 }
 
-.notice {
+.links {
+  display: grid;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.away-notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -196,11 +272,11 @@ main {
   margin-bottom: 1rem;
 }
 
-.notice p {
+.away-notice p {
   margin: 0;
 }
 
-.notice button {
+.away-notice button {
   flex: none;
 }
 

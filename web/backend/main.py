@@ -2,6 +2,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -49,10 +50,12 @@ class Database:
             "Content-Profile": SCHEMA,
         }
 
-    async def ask(self, method: str, table: str, **options: Any) -> httpx.Response:
+    async def ask(
+        self, method: str, table: str, headers: dict[str, str] | None = None, **options: Any
+    ) -> httpx.Response:
         try:
             response = await self.supabase.request(
-                method, f"/rest/v1/{table}", headers=self.headers, **options
+                method, f"/rest/v1/{table}", headers={**(headers or {}), **self.headers}, **options
             )
         except httpx.RequestError as error:
             raise HTTPException(503) from error
@@ -131,6 +134,45 @@ async def list_gut_checks(day: date, db: Db) -> list[GutCheck]:
 @signed_in.post("/gut-checks", status_code=201, response_class=Response)
 async def add_gut_check(check: NewGutCheck, db: Db) -> None:
     await db.ask("POST", "gut_checks", json=check.model_dump(mode="json"))
+
+
+class NewCheckIn(BaseModel):
+    """A weekly check-in. None is a measure that was skipped."""
+
+    weight_kg: Annotated[Decimal, Field(ge=20, le=400, decimal_places=1)] | None
+    waist_cm: Annotated[Decimal, Field(ge=30, le=300, decimal_places=1)] | None
+    measured_at: AwareDatetime
+    utc_offset_minutes: UtcOffsetMinutes
+
+
+class CheckIn(BaseModel):
+    week: date
+    day: date
+    weight_kg: float | None
+    waist_cm: float | None
+    measured_at: AwareDatetime
+
+
+@signed_in.get("/weekly-measures")
+async def list_check_ins(db: Db) -> list[CheckIn]:
+    """Every weekly check-in, newest first."""
+    response = await db.ask(
+        "GET",
+        "weekly_measures",
+        params={"select": "week,day,weight_kg,waist_cm,measured_at", "order": "week.desc"},
+    )
+    return response.json()
+
+
+@signed_in.put("/weekly-measures", status_code=204)
+async def save_check_in(check_in: NewCheckIn, db: Db) -> None:
+    """Replaces the check-in of the same week, if there is one."""
+    await db.ask(
+        "POST",
+        "weekly_measures",
+        headers={"Prefer": "resolution=merge-duplicates"},
+        json=check_in.model_dump(mode="json"),
+    )
 
 
 class WebApp(StaticFiles):

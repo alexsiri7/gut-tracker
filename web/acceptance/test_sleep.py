@@ -52,7 +52,7 @@ def test_consent_shown(phone):
     assert health == ["https://www.googleapis.com/auth/googlehealth.sleep.readonly"]
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#6, #7 and #9")
+@pytest.mark.xfail(raises=AssertionError, reason="#7 and #9")
 def test_connection_expired(phone, google, refresh_sleep, photo):
     phone.at(at("09:00", days_ago=1))
     phone.add_coffee()

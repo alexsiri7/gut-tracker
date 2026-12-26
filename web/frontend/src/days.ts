@@ -4,3 +4,13 @@ export function localDay(time: Date): string {
   const date = String(time.getDate()).padStart(2, '0')
   return `${time.getFullYear()}-${month}-${date}`
 }
+
+/** From one YYYY-MM-DD to another. Both parse as UTC, so clock changes do not matter. */
+export function daysBetween(from: string, to: string): number {
+  return (Date.parse(to) - Date.parse(from)) / 86_400_000
+}
+
+/** Words a YYYY-MM-DD in the phone's language. */
+export function dayText(day: string, options: Intl.DateTimeFormatOptions): string {
+  return new Date(day).toLocaleDateString([], { ...options, timeZone: 'UTC' })
+}

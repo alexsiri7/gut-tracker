@@ -102,6 +102,37 @@ def test_a_drink_supabase_does_not_store_is_not_reported_as_saved(client_for, su
         assert client.post("/api/drinks", json=drink, headers=BEARER).status_code == 503
 
 
+CHECK_IN = {
+    "weight_kg": 83.7,
+    "waist_cm": 94,
+    "measured_at": "2026-01-01T08:10:00Z",
+    "utc_offset_minutes": 0,
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [
+        ({}, 204),
+        ({"weight_kg": 20, "waist_cm": 30}, 204),
+        ({"weight_kg": 400, "waist_cm": 300}, 204),
+        ({"weight_kg": 19.9}, 422),
+        ({"weight_kg": 400.1}, 422),
+        ({"weight_kg": 83.75}, 422),
+        ({"waist_cm": 29.9}, 422),
+        ({"waist_cm": 300.1}, 422),
+        ({"waist_cm": 94.05}, 422),
+    ],
+)
+def test_a_mistyped_check_in_is_refused(client_for, change, status):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+
+    with client_for(supabase) as client:
+        response = client.put("/api/weekly-measures", json={**CHECK_IN, **change}, headers=BEARER)
+        assert response.status_code == status
+
+
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])
 def test_pages_get_the_app(client_for, page):
     with client_for(supabase_down) as client:

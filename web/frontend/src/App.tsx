@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router'
 import { GutCheck } from './GutCheck'
 import { Today } from './Today'
 import type { OnSaveEndedAway } from './useSave'
+import { WeeklyCheckIn } from './WeeklyCheckIn'
 
 export type Auth = Pick<
   SupabaseClient['auth'],
@@ -122,7 +123,7 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
           <p role="alert">The server cannot be reached. Check your connection and reopen the app.</p>
         )}
         {awayNoticeShown && (
-          <div className="notice">
+          <div className="away-notice">
             {savesAway.saved ? (
               <p role="status">Your entry was saved.</p>
             ) : (
@@ -139,7 +140,14 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
         <Routes>
           <Route path="/" element={<Today send={send} savesAway={savesAway.count} />} />
           <Route path="/suspects" element={<Tab title="Suspects" empty="No suspects yet." />} />
-          <Route path="/gut-check/*" element={<GutCheck send={send} onSaveEndedAway={onSaveEndedAway} />} />
+          <Route
+            path="/gut-check/*"
+            element={<GutCheck send={send} onSaveEndedAway={onSaveEndedAway} />}
+          />
+          <Route
+            path="/weekly-check-in"
+            element={<WeeklyCheckIn send={send} onSaveEndedAway={onSaveEndedAway} />}
+          />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

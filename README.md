@@ -87,10 +87,10 @@ sign-in is not set up on the local stack. Stop the stack with `npx supabase@3.8.
 ### Acceptance tests
 
 `web/acceptance/` has one test per scenario of `chat-access`, `drink-logging`, `food-logging`,
-`gut-check`, `privacy` and `sleep` in `openspec/specs/`, and one for "Short nights" (`suspects`).
-They use the built app from outside: in a browser as the phone, and over MCP as an assistant. A
-proxy (`stand_ins.py`) answers the backend's outgoing HTTPS in place of Google and the recognition
-service, so nothing real is called.
+`gut-check`, `privacy`, `sleep` and `weekly-measures` in `openspec/specs/`, and one for "Short
+nights" (`suspects`). They use the built app from outside: in a browser as the phone, and over MCP as
+an assistant. A proxy (`stand_ins.py`) answers the backend's outgoing HTTPS in place of Google and the
+recognition service, so nothing real is called.
 
 With the local stack running and its variables set, as above:
 

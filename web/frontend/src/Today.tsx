@@ -4,11 +4,16 @@ import type { Send } from './App'
 import { localDay } from './days'
 import { getList } from './getList'
 import { gutCheckLines, type SavedGutCheck } from './GutCheck'
+import { GpSuggestion } from './WeeklyCheckIn'
+import { type CheckIn, checkInText, dayOfMarkedLoss, isDue } from './weeklyMeasures'
 
 type Kind = 'coffee' | 'water'
 type Drink = { id: string; kind: Kind; had_at: string }
-/** What was logged on one day, each kind newest first. A kind that never loaded is undefined. */
-type Log = { day: string; drinks?: Drink[]; gutChecks?: SavedGutCheck[] }
+/**
+ * What was logged on one day, and the check-ins of every week, each kind newest first. A kind that
+ * never loaded is undefined.
+ */
+type Log = { day: string; drinks?: Drink[]; gutChecks?: SavedGutCheck[]; checkIns?: CheckIn[] }
 
 const NAMES: Record<Kind, string> = { coffee: 'Coffee', water: 'Water' }
 const GLASS_LITRES = 0.25
@@ -24,15 +29,21 @@ export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
   const load = useCallback(async () => {
     const thisLoad = ++latestLoad.current
     const day = localDay(new Date())
-    const [drinks, gutChecks] = await Promise.all([
+    const [drinks, gutChecks, checkIns] = await Promise.all([
       getList<Drink>(send, `/api/drinks?day=${day}`),
       getList<SavedGutCheck>(send, `/api/gut-checks?day=${day}`),
+      getList<CheckIn>(send, '/api/weekly-measures'),
     ])
     if (thisLoad !== latestLoad.current) return
-    setFailed({ drinks: !drinks, any: !drinks || !gutChecks })
+    setFailed({ drinks: !drinks, any: !drinks || !gutChecks || !checkIns })
     setLog((shown) => {
       const kept = shown?.day === day ? shown : undefined
-      return { day, drinks: drinks ?? kept?.drinks, gutChecks: gutChecks ?? kept?.gutChecks }
+      return {
+        day,
+        drinks: drinks ?? kept?.drinks,
+        gutChecks: gutChecks ?? kept?.gutChecks,
+        checkIns: checkIns ?? kept?.checkIns,
+      }
     })
   }, [send])
 
@@ -80,6 +91,7 @@ export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
   // After a failed load the log may lack the last change, so undo could remove the wrong drink.
   const disabled = !log?.drinks || failed.drinks || changing
   const entries = log && newestFirst(log)
+  const checkInDue = log?.checkIns && isDue(log.checkIns, log.day)
 
   return (
     <>
@@ -108,9 +120,15 @@ export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
           </button>
         </section>
       </div>
-      <Link className="button" to="/gut-check">
-        Gut check
-      </Link>
+      <div className="links">
+        <Link className="button" to="/gut-check">
+          Gut check
+        </Link>
+        <Link className={checkInDue ? 'button due' : 'button'} to="/weekly-check-in">
+          {checkInDue ? 'Weekly check-in due' : 'Weekly check-in'}
+        </Link>
+      </div>
+      {log?.checkIns && dayOfMarkedLoss(log.checkIns) === log.day && <GpSuggestion />}
       {unconfirmed && (
         <p role="alert">The server did not confirm that. Check the log, then try again.</p>
       )}
@@ -139,7 +157,7 @@ export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
   )
 }
 
-function newestFirst({ drinks = [], gutChecks = [] }: Log) {
+function newestFirst({ day, drinks = [], gutChecks = [], checkIns = [] }: Log) {
   return [
     ...drinks.map((drink) => ({ id: drink.id, time: drink.had_at, lines: [NAMES[drink.kind]] })),
     ...gutChecks.map((check) => ({
@@ -147,5 +165,12 @@ function newestFirst({ drinks = [], gutChecks = [] }: Log) {
       time: check.checked_at,
       lines: gutCheckLines(check),
     })),
+    ...checkIns
+      .filter((checkIn) => checkIn.day === day)
+      .map((checkIn) => ({
+        id: checkIn.week,
+        time: checkIn.measured_at,
+        lines: [checkInText(checkIn)],
+      })),
   ].sort((a, b) => Date.parse(b.time) - Date.parse(a.time))
 }

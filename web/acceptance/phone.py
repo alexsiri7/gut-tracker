@@ -157,18 +157,64 @@ class Phone:
 
     def rate_symptoms(self, *, bloating: int) -> None:
         with self._one_more_entry():
-            tap(self.page.get_by_role("link", name="Gut check"))
+            self.open_gut_check()
             for symptom, rating in {"Pain": 0, "Bloating": bloating, "Urgency": 0}.items():
-                ratings = self.page.get_by_role("radiogroup", name=symptom)
-                tap(ratings.get_by_role("radio", name=str(rating)))
+                self.rate(symptom, rating)
             self.save()
 
-    def record_measures(self, *, weight: str, waist: str) -> None:
+    def open_gut_check(self) -> None:
+        tap(self.page.get_by_role("link", name="Gut check"))
+        expect(self.page.get_by_role("heading", name="Gut check")).to_be_visible()
+
+    def rate(self, symptom: str, rating: int) -> None:
+        ratings = self.page.get_by_role("radiogroup", name=symptom)
+        tap(ratings.get_by_role("radio", name=str(rating)))
+
+    def pick_stool_type(self, stool_type: int) -> None:
+        types = self.page.get_by_role("radiogroup", name="Bowel movement")
+        tap(types.get_by_role("radio", name=f"Type {stool_type}"))
+
+    def open_gp_page(self) -> None:
+        """From the gut check."""
+        tap(self.page.get_by_role("link", name="When to see a GP"))
+        expect(self.page.get_by_role("heading", name="When to see a GP")).to_be_visible()
+
+    @property
+    def check_in_due(self) -> Locator:
+        return self.page.get_by_role("link", name="Weekly check-in due")
+
+    def open_check_in(self) -> None:
+        tap(self.page.get_by_role("link", name="Weekly check-in"))
+        expect(self.page.get_by_role("heading", name="Weekly check-in")).to_be_visible()
+
+    def record_measures(self, *, weight: str, waist: str | None) -> None:
+        """A waist of None is skipped."""
         with self._one_more_entry():
-            tap(self.page.get_by_role("link", name="Weekly check-in"))
-            fill(self.page.get_by_role("spinbutton", name="Weight"), weight)
-            fill(self.page.get_by_role("spinbutton", name="Waist"), waist)
+            self.open_check_in()
+            fill(self.weight, weight)
+            if waist is None:
+                tap(self.page.get_by_role("button", name="Skip waist"))
+            else:
+                fill(self.waist, waist)
             self.save()
+
+    # The weekly check-in
+
+    @property
+    def weight(self) -> Locator:
+        return self.page.get_by_role("spinbutton", name="Weight")
+
+    @property
+    def waist(self) -> Locator:
+        return self.page.get_by_role("spinbutton", name="Waist")
+
+    def trend(self, measure: str) -> Locator:
+        """The line of a measure, whose label lists its dates and values."""
+        return self.page.get_by_role("img", name=measure)
+
+    @property
+    def gp_suggestion(self) -> Locator:
+        return self.page.get_by_text("contact a GP")
 
     def log_meal(
         self,

@@ -1,8 +1,11 @@
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router'
+import { GutCheck } from './GutCheck'
 import { EditMeal, NewMeal } from './Meal'
 import { Today } from './Today'
+import type { OnSaveEndedAway } from './useSave'
+import { WeeklyCheckIn } from './WeeklyCheckIn'
 
 export type Auth = Pick<
   SupabaseClient['auth'],
@@ -35,7 +38,11 @@ function SignIn(props: { auth: Auth; error?: string; onError: (message?: string)
   async function signIn() {
     const { error } = await props.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: `${window.location.origin}/` },
+      options: {
+        redirectTo: `${window.location.origin}/`,
+        // Otherwise Google signs the same account in again after the app refused it.
+        queryParams: { prompt: 'select_account' },
+      },
     })
     props.onError(error?.message)
   }
@@ -54,6 +61,15 @@ function SignIn(props: { auth: Auth; error?: string; onError: (message?: string)
 
 function Shell({ auth, session }: { auth: Auth; session: Session }) {
   const [unreachable, setUnreachable] = useState(false)
+  const [refused, setRefused] = useState(false)
+  // Saves that ended when their form was no longer shown, and whether the last one worked.
+  const [savesAway, setSavesAway] = useState({ count: 0, saved: true })
+  const [awayNoticeShown, setAwayNoticeShown] = useState(false)
+
+  const onSaveEndedAway = useCallback<OnSaveEndedAway>((saved) => {
+    setSavesAway(({ count }) => ({ count: count + 1, saved }))
+    setAwayNoticeShown(true)
+  }, [])
   // Picked on Today, for the form of a new meal.
   const [photo, setPhoto] = useState<File>()
 
@@ -80,11 +96,23 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
   useEffect(() => {
     async function check() {
       const response = await send('/api/me')
-      if (!response?.ok && response?.status !== 401) setUnreachable(true)
+      if (response?.status === 403) setRefused(true)
+      else if (!response?.ok && response?.status !== 401) setUnreachable(true)
     }
     void check()
   }, [send])
 
+  if (refused) {
+    return (
+      <main className="welcome">
+        <h1>gut-tracker</h1>
+        <p role="alert">{session.user.email} has no access to this app.</p>
+        <button type="button" onClick={() => auth.signOut({ scope: 'local' })}>
+          Use another account
+        </button>
+      </main>
+    )
+  }
   return (
     <BrowserRouter>
       <header>
@@ -97,14 +125,49 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
         {unreachable && (
           <p role="alert">The server cannot be reached. Check your connection and reopen the app.</p>
         )}
+        {awayNoticeShown && (
+          <div className="away-notice">
+            {savesAway.saved ? (
+              <p role="status">Your entry was saved.</p>
+            ) : (
+              <p role="alert">
+                The server did not confirm your last save. Check the log on Today, and enter it again
+                if it is missing.
+              </p>
+            )}
+            <button type="button" onClick={() => setAwayNoticeShown(false)}>
+              OK
+            </button>
+          </div>
+        )}
         <Routes>
-          <Route path="/" element={<Today send={send} onPhoto={setPhoto} />} />
+          <Route
+            path="/"
+            element={<Today send={send} savesAway={savesAway.count} onPhoto={setPhoto} />}
+          />
           <Route
             path="/meals/new"
-            element={photo ? <NewMeal send={send} photo={photo} /> : <Navigate to="/" replace />}
+            element={
+              photo ? (
+                <NewMeal send={send} onSaveEndedAway={onSaveEndedAway} photo={photo} />
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
           />
-          <Route path="/meals/:id" element={<EditMeal send={send} />} />
+          <Route
+            path="/meals/:id"
+            element={<EditMeal send={send} onSaveEndedAway={onSaveEndedAway} />}
+          />
           <Route path="/suspects" element={<Tab title="Suspects" empty="No suspects yet." />} />
+          <Route
+            path="/gut-check/*"
+            element={<GutCheck send={send} onSaveEndedAway={onSaveEndedAway} />}
+          />
+          <Route
+            path="/weekly-check-in"
+            element={<WeeklyCheckIn send={send} onSaveEndedAway={onSaveEndedAway} />}
+          />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

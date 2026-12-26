@@ -18,6 +18,7 @@ EXAMPLE_CONFIG = Path(__file__).parents[2] / "frontend/src/config.example.json"
 def client_for(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("SUPABASE_URL", "https://supabase.test")
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "publishable")
+    monkeypatch.setenv("ALLOWED_EMAILS", "a@example.com @family.example")
     static = tmp_path / "static"
     (static / "assets").mkdir(parents=True)
     (static / "index.html").write_text("the app")
@@ -52,6 +53,27 @@ def test_me_returns_the_user_supabase_names(client_for):
         assert client.get("/api/me", headers=BEARER).json() == {"id": "1", "email": "a@example.com"}
 
 
+@pytest.mark.parametrize(
+    ("email", "status"),
+    [
+        ("A@Example.com", 200),
+        ("b@family.example", 200),
+        ("b@example.com", 403),
+        ("a@example.com.evil.example", 403),
+        ("b@not-family.example", 403),
+    ],
+)
+def test_only_allowed_accounts_are_let_in(client_for, email, status):
+    with client_for(lambda _: httpx.Response(200, json={"id": "1", "email": email})) as client:
+        assert client.get("/api/me", headers=BEARER).status_code == status
+
+
+def test_does_not_start_without_allowed_accounts(client_for, monkeypatch):
+    monkeypatch.setenv("ALLOWED_EMAILS", " ")
+    with pytest.raises(ValueError, match="ALLOWED_EMAILS"), client_for(supabase_down):
+        pass
+
+
 def test_no_token_is_refused(client_for):
     with client_for(supabase_down) as client:
         assert client.get("/api/me").status_code == 401
@@ -78,6 +100,60 @@ def test_a_drink_supabase_does_not_store_is_not_reported_as_saved(client_for, su
     drink = {"kind": "coffee", "had_at": "2026-01-01T08:10:00Z", "utc_offset_minutes": 0}
     with client_for(supabase) as client:
         assert client.post("/api/drinks", json=drink, headers=BEARER).status_code == 503
+
+
+CHECK_IN = {
+    "weight_kg": 83.7,
+    "waist_cm": 94,
+    "measured_at": "2026-01-01T08:10:00Z",
+    "utc_offset_minutes": 0,
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [
+        ({}, 204),
+        ({"weight_kg": 20, "waist_cm": 30}, 204),
+        ({"weight_kg": 400, "waist_cm": 300}, 204),
+        ({"weight_kg": 19.9}, 422),
+        ({"weight_kg": 400.1}, 422),
+        ({"weight_kg": 83.75}, 422),
+        ({"waist_cm": 29.9}, 422),
+        ({"waist_cm": 300.1}, 422),
+        ({"waist_cm": 94.05}, 422),
+    ],
+)
+def test_a_mistyped_check_in_is_refused(client_for, change, status):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+
+    with client_for(supabase) as client:
+        response = client.put("/api/weekly-measures", json={**CHECK_IN, **change}, headers=BEARER)
+        assert response.status_code == status
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        (httpx.Response(200, json={}), 204),
+        # Storage gives most refusals as a 400 that states the actual status.
+        (httpx.Response(400, json={"statusCode": "409"}), 204),
+        (httpx.Response(400, json={"statusCode": "403"}), 503),
+        (httpx.Response(400, json={"statusCode": "413"}), 503),
+        (httpx.Response(400, text="?"), 503),
+        (httpx.Response(500), 503),
+    ],
+)
+def test_a_photo_counts_as_stored_only_if_storage_has_it(client_for, answer, status):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return answer
+
+    address = "/api/meals/7c4c9d3e-0b51-4a4e-9a3f-5a5f0a7e3c11/photo"
+    with client_for(supabase) as client:
+        assert client.put(address, content=b"jpeg", headers=BEARER).status_code == status
 
 
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])

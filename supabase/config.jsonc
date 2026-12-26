@@ -4,6 +4,7 @@
   // it would turn on email sign-up, which the isolation tests use, for the hosted projects.
   "project_id": "gut-tracker",
   "db": { "major_version": 17 },
+  "api": { "schemas": ["gut_tracker"] },
   // Allows `supabase start --runtime native`, which needs no Docker.
   "experimental": { "stack": { "enabled": true } }
 }

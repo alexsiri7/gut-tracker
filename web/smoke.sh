@@ -31,7 +31,11 @@ got=$(status -H 'Authorization: Bearer garbage' "$app/api/me")
 [ "$got" = 401 ] || fail "/api/me with a garbage token answered $got, not 401."
 
 curl -fsS --max-time 30 -H "apikey: $SUPABASE_PUBLISHABLE_KEY" "$SUPABASE_URL/auth/v1/settings" |
-  jq -e '.external.google and (.external.email | not)' >/dev/null ||
-  fail "Supabase must have Google sign-in enabled and email sign-in disabled."
+  jq -e '.external.google and (.mailer_autoconfirm | not)' >/dev/null ||
+  fail "Supabase must have Google sign-in enabled, and must not accept unconfirmed email addresses."
+
+# A schema that the API does not serve answers 406.
+got=$(status -H "apikey: $SUPABASE_PUBLISHABLE_KEY" -H 'Accept-Profile: gut_tracker' "$SUPABASE_URL/rest/v1/drinks")
+[ "$got" = 401 ] || fail "Supabase's API answered $got, not 401, for drinks without a session. Is gut_tracker an exposed schema?"
 
 echo "$app serves $release."

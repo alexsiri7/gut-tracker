@@ -1,7 +1,8 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, useParams } from 'react-router'
 import type { Send } from './App'
 import { localDay } from './days'
+import { type OnSaveEndedAway, useSave } from './useSave'
 
 export type Meal = {
   id: string
@@ -17,9 +18,13 @@ export type Meal = {
 export type SavedElsewhere = { id: string; day: string }
 
 const LONGEST_EDGE = 1600
+// The limits of the meals table.
 const LONGEST_TEXT = 100
+const MOST_ITEMS = 50
 
-export function NewMeal({ send, photo }: { send: Send; photo: File }) {
+type Props = { send: Send; onSaveEndedAway: OnSaveEndedAway }
+
+export function NewMeal({ photo, ...props }: Props & { photo: File }) {
   const [meal] = useState<Meal>(() => ({
     id: crypto.randomUUID(),
     name: null,
@@ -45,10 +50,11 @@ export function NewMeal({ send, photo }: { send: Send; photo: File }) {
       </>
     )
   }
-  return <MealForm title="New meal" send={send} meal={meal} newPhoto={jpeg ?? 'preparing'} />
+  return <MealForm {...props} title="New meal" meal={meal} newPhoto={jpeg ?? 'preparing'} />
 }
 
-export function EditMeal({ send }: { send: Send }) {
+export function EditMeal(props: Props) {
+  const { send } = props
   const { id } = useParams()
   const [meal, setMeal] = useState<Meal | 'missing' | 'failed'>()
 
@@ -62,7 +68,7 @@ export function EditMeal({ send }: { send: Send }) {
   useEffect(() => void load(), [load])
 
   if (typeof meal === 'object') {
-    return <MealForm title="Edit meal" send={send} meal={meal} />
+    return <MealForm {...props} title="Edit meal" meal={meal} />
   }
   return (
     <>
@@ -80,15 +86,15 @@ export function EditMeal({ send }: { send: Send }) {
   )
 }
 
-function MealForm(props: {
-  title: string
-  send: Send
-  meal: Meal
-  /** Only for a meal that is not saved yet. */
-  newPhoto?: Blob | 'preparing'
-}) {
+function MealForm(
+  props: Props & {
+    title: string
+    meal: Meal
+    /** Only for a meal that is not saved yet. */
+    newPhoto?: Blob | 'preparing'
+  },
+) {
   const { send, meal, newPhoto } = props
-  const navigate = useNavigate()
   const [name, setName] = useState(meal.name ?? '')
   const [eaten, setEaten] = useState(() => localMinute(meal.eaten_at))
   const [foods, setFoods] = useState(meal.foods)
@@ -96,40 +102,32 @@ function MealForm(props: {
   // Text typed in an "Add" field that is not in its list yet. Saving includes it.
   const [nextFood, setNextFood] = useState('')
   const [nextIngredient, setNextIngredient] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [unconfirmed, setUnconfirmed] = useState(false)
+  const { save, saving, unconfirmed } = useSave(props.onSaveEndedAway)
 
   async function put(path: string, type: string, body: BodyInit) {
     const response = await send(path, { method: 'PUT', headers: { 'Content-Type': type }, body })
     return response?.ok ?? false
   }
 
-  async function save() {
+  function saveMeal() {
     // Unless the user changes it, the time keeps its offset, and so its day, in another time zone.
     const { eaten_at, utc_offset_minutes } =
       eaten === localMinute(meal.eaten_at) ? meal : eatenAt(new Date(eaten))
-    const details = {
+    const details: Omit<Meal, 'id'> = {
       name: name.trim() || null,
       foods: withItem(foods, nextFood),
       ingredients: withItem(ingredients, nextIngredient),
       eaten_at,
       utc_offset_minutes,
     }
-    setSaving(true)
-    setUnconfirmed(false)
     const address = `/api/meals/${meal.id}`
-    const saved =
+    const putAll = async () =>
       (!(newPhoto instanceof Blob) || (await put(`${address}/photo`, 'image/jpeg', newPhoto))) &&
       (await put(address, 'application/json', JSON.stringify(details)))
-    if (!saved) {
-      setUnconfirmed(true)
-      setSaving(false)
-      return
-    }
     const day = dayAt(eaten_at, utc_offset_minutes)
     const elsewhere: SavedElsewhere | null =
       day === localDay(new Date()) ? null : { id: meal.id, day }
-    void navigate('/', { replace: true, state: elsewhere })
+    void save(putAll, { replace: true, state: elsewhere })
   }
 
   return (
@@ -182,7 +180,7 @@ function MealForm(props: {
             type="button"
             className="save"
             disabled={!eaten || newPhoto === 'preparing'}
-            onClick={save}
+            onClick={saveMeal}
           >
             Save
           </button>
@@ -199,6 +197,8 @@ function Items(props: {
   next: string
   onNext: (text: string) => void
 }) {
+  const full = props.items.length >= MOST_ITEMS
+
   function add(event: FormEvent) {
     event.preventDefault()
     props.onItems(withItem(props.items, props.next))
@@ -213,11 +213,15 @@ function Items(props: {
           <input
             value={props.next}
             maxLength={LONGEST_TEXT}
+            disabled={full}
             onChange={(event) => props.onNext(event.target.value)}
           />
         </label>
-        <button type="submit">Add</button>
+        <button type="submit" disabled={full}>
+          Add
+        </button>
       </form>
+      {full && <p>That is the most a meal can list.</p>}
       <ul className="items">
         {props.items.map((item) => (
           <li key={item}>

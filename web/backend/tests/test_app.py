@@ -18,6 +18,7 @@ EXAMPLE_CONFIG = Path(__file__).parents[2] / "frontend/src/config.example.json"
 def client_for(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("SUPABASE_URL", "https://supabase.test")
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "publishable")
+    monkeypatch.setenv("ALLOWED_EMAILS", "a@example.com @family.example")
     static = tmp_path / "static"
     (static / "assets").mkdir(parents=True)
     (static / "index.html").write_text("the app")
@@ -50,6 +51,27 @@ def test_me_returns_the_user_supabase_names(client_for):
 
     with client_for(supabase) as client:
         assert client.get("/api/me", headers=BEARER).json() == {"id": "1", "email": "a@example.com"}
+
+
+@pytest.mark.parametrize(
+    ("email", "status"),
+    [
+        ("A@Example.com", 200),
+        ("b@family.example", 200),
+        ("b@example.com", 403),
+        ("a@example.com.evil.example", 403),
+        ("b@not-family.example", 403),
+    ],
+)
+def test_only_allowed_accounts_are_let_in(client_for, email, status):
+    with client_for(lambda _: httpx.Response(200, json={"id": "1", "email": email})) as client:
+        assert client.get("/api/me", headers=BEARER).status_code == status
+
+
+def test_does_not_start_without_allowed_accounts(client_for, monkeypatch):
+    monkeypatch.setenv("ALLOWED_EMAILS", " ")
+    with pytest.raises(ValueError, match="ALLOWED_EMAILS"), client_for(supabase_down):
+        pass
 
 
 def test_no_token_is_refused(client_for):

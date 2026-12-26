@@ -1,6 +1,7 @@
 """One test per scenario of openspec/specs/gut-check/spec.md."""
 
 import re
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import expect
 
@@ -38,3 +39,10 @@ def test_page_opened(phone):
     expect(page).to_contain_text("Contact a GP")
     for sign in ("blood in your stool", "weight loss", "a lasting change in your bowel habit"):
         expect(page.get_by_role("listitem").filter(has_text=sign)).to_be_visible()
+
+
+def test_logged_on_the_phone_s_day(new_phone):
+    """Far from UTC, at an hour when the phone's date is another."""
+    phone = new_phone(time_zone=ZoneInfo("Pacific/Kiritimati"))
+    phone.at(at("12:00"))  # 01:00 or 02:00 on the next day there.
+    phone.rate_symptoms(bloating=2)

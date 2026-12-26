@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { Send } from './App'
+import { localDay } from './days'
+import { getList } from './getList'
 import { gutCheckLines, type SavedGutCheck } from './GutCheck'
 
 type Kind = 'coffee' | 'water'
 type Drink = { id: string; kind: Kind; had_at: string }
-/** What was logged on one day, each kind newest first. */
-type Log = { day: string; drinks: Drink[]; gutChecks: SavedGutCheck[] }
+/** What was logged on one day, each kind newest first. A kind that never loaded is undefined. */
+type Log = { day: string; drinks?: Drink[]; gutChecks?: SavedGutCheck[] }
 
 const NAMES: Record<Kind, string> = { coffee: 'Coffee', water: 'Water' }
 const GLASS_LITRES = 0.25
 
-export function Today({ send }: { send: Send }) {
+/** savesAway changes when an entry was saved elsewhere while this was on the screen. */
+export function Today({ send, savesAway }: { send: Send; savesAway: number }) {
   const [log, setLog] = useState<Log>()
-  const [loadFailed, setLoadFailed] = useState(false)
+  const [failed, setFailed] = useState({ drinks: false, any: false })
   const [changing, setChanging] = useState(false)
   const [unconfirmed, setUnconfirmed] = useState(false)
   const latestLoad = useRef(0)
@@ -21,19 +24,16 @@ export function Today({ send }: { send: Send }) {
   const load = useCallback(async () => {
     const thisLoad = ++latestLoad.current
     const day = localDay(new Date())
-    async function ask<Entry>(kind: string): Promise<Entry[] | undefined> {
-      const response = await send(`/api/${kind}?day=${day}`)
-      return response?.ok ? response.json().catch(() => undefined) : undefined
-    }
     const [drinks, gutChecks] = await Promise.all([
-      ask<Drink>('drinks'),
-      ask<SavedGutCheck>('gut-checks'),
+      getList<Drink>(send, `/api/drinks?day=${day}`),
+      getList<SavedGutCheck>(send, `/api/gut-checks?day=${day}`),
     ])
     if (thisLoad !== latestLoad.current) return
-    const loaded = drinks && gutChecks && { day, drinks, gutChecks }
-    setLoadFailed(!loaded)
-    if (loaded) setLog(loaded)
-    else setLog((shown) => (shown?.day === day ? shown : undefined))
+    setFailed({ drinks: !drinks, any: !drinks || !gutChecks })
+    setLog((shown) => {
+      const kept = shown?.day === day ? shown : undefined
+      return { day, drinks: drinks ?? kept?.drinks, gutChecks: gutChecks ?? kept?.gutChecks }
+    })
   }, [send])
 
   useEffect(() => {
@@ -43,7 +43,7 @@ export function Today({ send }: { send: Send }) {
     void load()
     document.addEventListener('visibilitychange', loadIfVisible)
     return () => document.removeEventListener('visibilitychange', loadIfVisible)
-  }, [load])
+  }, [load, savesAway])
 
   async function change(path: string, init: RequestInit) {
     setChanging(true)
@@ -70,15 +70,15 @@ export function Today({ send }: { send: Send }) {
   function undo(kind: Kind) {
     // Left open past midnight, the screen still shows drinks of a day that is over.
     if (log?.day !== localDay(new Date())) return void load()
-    const newest = log.drinks.find((drink) => drink.kind === kind)
+    const newest = log.drinks?.find((drink) => drink.kind === kind)
     if (newest) void change(`/api/drinks/${newest.id}`, { method: 'DELETE' })
   }
 
-  const count = (kind: Kind) => log?.drinks.filter((drink) => drink.kind === kind).length
+  const count = (kind: Kind) => log?.drinks?.filter((drink) => drink.kind === kind).length
   const coffees = count('coffee')
   const glasses = count('water')
   // After a failed load the log may lack the last change, so undo could remove the wrong drink.
-  const disabled = !log || loadFailed || changing
+  const disabled = !log?.drinks || failed.drinks || changing
   const entries = log && newestFirst(log)
 
   return (
@@ -114,15 +114,15 @@ export function Today({ send }: { send: Send }) {
       {unconfirmed && (
         <p role="alert">The server did not confirm that. Check the log, then try again.</p>
       )}
-      {loadFailed && (
+      {failed.any && (
         <>
-          <p>Today's log could not be loaded.</p>
+          <p>Not all of today's log could be loaded.</p>
           <button type="button" onClick={load}>
             Try again
           </button>
         </>
       )}
-      {entries?.length === 0 && <p>Nothing logged yet.</p>}
+      {entries?.length === 0 && !failed.any && <p>Nothing logged yet.</p>}
       {entries?.map(({ id, time, lines }) => (
         <article key={id} className="entry">
           <div>
@@ -139,7 +139,7 @@ export function Today({ send }: { send: Send }) {
   )
 }
 
-function newestFirst({ drinks, gutChecks }: Log) {
+function newestFirst({ drinks = [], gutChecks = [] }: Log) {
   return [
     ...drinks.map((drink) => ({ id: drink.id, time: drink.had_at, lines: [NAMES[drink.kind]] })),
     ...gutChecks.map((check) => ({
@@ -148,11 +148,4 @@ function newestFirst({ drinks, gutChecks }: Log) {
       lines: gutCheckLines(check),
     })),
   ].sort((a, b) => Date.parse(b.time) - Date.parse(a.time))
-}
-
-/** The phone's calendar date, as YYYY-MM-DD. */
-function localDay(time: Date): string {
-  const month = String(time.getMonth() + 1).padStart(2, '0')
-  const date = String(time.getDate()).padStart(2, '0')
-  return `${time.getFullYear()}-${month}-${date}`
 }

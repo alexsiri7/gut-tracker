@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router'
 import { GutCheck } from './GutCheck'
 import { Today } from './Today'
+import type { OnSaveEndedAway } from './useSave'
 
 export type Auth = Pick<
   SupabaseClient['auth'],
@@ -59,6 +60,14 @@ function SignIn(props: { auth: Auth; error?: string; onError: (message?: string)
 function Shell({ auth, session }: { auth: Auth; session: Session }) {
   const [unreachable, setUnreachable] = useState(false)
   const [refused, setRefused] = useState(false)
+  // Saves that ended when their form was no longer shown, and whether the last one worked.
+  const [savesAway, setSavesAway] = useState({ count: 0, saved: true })
+  const [awayNoticeShown, setAwayNoticeShown] = useState(false)
+
+  const onSaveEndedAway = useCallback<OnSaveEndedAway>((saved) => {
+    setSavesAway(({ count }) => ({ count: count + 1, saved }))
+    setAwayNoticeShown(true)
+  }, [])
 
   const send = useCallback<Send>(
     async (path, init) => {
@@ -112,10 +121,25 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
         {unreachable && (
           <p role="alert">The server cannot be reached. Check your connection and reopen the app.</p>
         )}
+        {awayNoticeShown && (
+          <div className="notice">
+            {savesAway.saved ? (
+              <p role="status">Your entry was saved.</p>
+            ) : (
+              <p role="alert">
+                The server did not confirm your last save. Check the log on Today, and enter it again
+                if it is missing.
+              </p>
+            )}
+            <button type="button" onClick={() => setAwayNoticeShown(false)}>
+              OK
+            </button>
+          </div>
+        )}
         <Routes>
-          <Route path="/" element={<Today send={send} />} />
+          <Route path="/" element={<Today send={send} savesAway={savesAway.count} />} />
           <Route path="/suspects" element={<Tab title="Suspects" empty="No suspects yet." />} />
-          <Route path="/gut-check/*" element={<GutCheck send={send} />} />
+          <Route path="/gut-check/*" element={<GutCheck send={send} onSaveEndedAway={onSaveEndedAway} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

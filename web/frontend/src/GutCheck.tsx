@@ -1,19 +1,20 @@
 import { useId, useState } from 'react'
-import { Link, Route, Routes, useNavigate } from 'react-router'
+import { Link, Route, Routes } from 'react-router'
 import type { Send } from './App'
+import { type OnSaveEndedAway, useSave } from './useSave'
 
-type Rating = 0 | 1 | 2 | 3
-type StoolType = 1 | 2 | 3 | 4 | 5 | 6 | 7
-type Symptom = 'pain' | 'bloating' | 'urgency'
+const SYMPTOMS = ['pain', 'bloating', 'urgency'] as const
+const RATINGS = [0, 1, 2, 3] as const
+const STOOL_TYPES = [1, 2, 3, 4, 5, 6, 7] as const
+type Symptom = (typeof SYMPTOMS)[number]
+type Rating = (typeof RATINGS)[number]
+type StoolType = (typeof STOOL_TYPES)[number]
 /** null is a symptom that was not rated, or no bowel movement. */
 type Answers = Record<Symptom, Rating | null> & { stool_type: StoolType | null }
 export type SavedGutCheck = Answers & { id: string; checked_at: string }
 
 const UNANSWERED: Answers = { pain: null, bloating: null, urgency: null, stool_type: null }
-const SYMPTOMS: Symptom[] = ['pain', 'bloating', 'urgency']
-const RATINGS: Rating[] = [0, 1, 2, 3]
 const SEVERITIES: Record<Rating, string> = { 0: 'None', 1: 'Mild', 2: 'Moderate', 3: 'Severe' }
-const STOOL_TYPES: StoolType[] = [1, 2, 3, 4, 5, 6, 7]
 const STOOL_DESCRIPTIONS: Record<StoolType, string> = {
   1: 'Separate hard lumps, like nuts',
   2: 'Sausage-shaped but lumpy',
@@ -44,17 +45,13 @@ function capitalised(text: string): string {
 }
 
 /** The gut check and its page on GPs, which share this state so that a visit keeps the answers. */
-export function GutCheck({ send }: { send: Send }) {
-  const navigate = useNavigate()
+export function GutCheck(props: { send: Send; onSaveEndedAway: OnSaveEndedAway }) {
   const [answers, setAnswers] = useState(UNANSWERED)
-  const [saving, setSaving] = useState(false)
-  const [unconfirmed, setUnconfirmed] = useState(false)
+  const { save, saving, unconfirmed } = useSave(props.onSaveEndedAway)
 
-  async function save() {
+  async function post() {
     const now = new Date()
-    setSaving(true)
-    setUnconfirmed(false)
-    const response = await send('/api/gut-checks', {
+    const response = await props.send('/api/gut-checks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -63,10 +60,12 @@ export function GutCheck({ send }: { send: Send }) {
         utc_offset_minutes: -now.getTimezoneOffset(),
       }),
     })
-    setSaving(false)
-    if (!response?.ok) return setUnconfirmed(true)
-    window.scrollTo(0, 0)
-    void navigate('/')
+    return response?.ok ?? false
+  }
+
+  async function saveAnswers() {
+    // Otherwise a return from the page on GPs would offer the saved answers to save again.
+    if (await save(post)) setAnswers(UNANSWERED)
   }
 
   const form = (
@@ -76,33 +75,35 @@ export function GutCheck({ send }: { send: Send }) {
       <Link className="button" to="/gut-check/when-to-see-a-gp">
         When to see a GP
       </Link>
-      {SYMPTOMS.map((symptom) => (
+      <fieldset disabled={saving}>
+        {SYMPTOMS.map((symptom) => (
+          <Choices
+            key={symptom}
+            title={capitalised(symptom)}
+            layout="ratings"
+            options={RATINGS.map((rating) => ({
+              value: rating,
+              label: `${rating} ${SEVERITIES[rating]}`,
+            }))}
+            picked={answers[symptom]}
+            onPick={(rating) => setAnswers({ ...answers, [symptom]: rating })}
+          />
+        ))}
+        <p>Symptoms you leave blank are saved as not rated.</p>
         <Choices
-          key={symptom}
-          title={capitalised(symptom)}
-          layout="ratings"
-          options={RATINGS.map((rating) => ({
-            value: rating,
-            label: `${rating} ${SEVERITIES[rating]}`,
-          }))}
-          picked={answers[symptom]}
-          onPick={(rating) => setAnswers({ ...answers, [symptom]: rating })}
+          title="Bowel movement"
+          layout="types"
+          options={[
+            { value: null, label: 'No bowel movement' },
+            ...STOOL_TYPES.map((type) => ({
+              value: type,
+              label: `Type ${type}: ${STOOL_DESCRIPTIONS[type]}`,
+            })),
+          ]}
+          picked={answers.stool_type}
+          onPick={(stool_type) => setAnswers({ ...answers, stool_type })}
         />
-      ))}
-      <p>Symptoms you leave blank are saved as not rated.</p>
-      <Choices
-        title="Bowel movement"
-        layout="types"
-        options={[
-          { value: null, label: 'No bowel movement' },
-          ...STOOL_TYPES.map((type) => ({
-            value: type,
-            label: `Type ${type}: ${STOOL_DESCRIPTIONS[type]}`,
-          })),
-        ]}
-        picked={answers.stool_type}
-        onPick={(stool_type) => setAnswers({ ...answers, stool_type })}
-      />
+      </fieldset>
       {unconfirmed && (
         <p role="alert">
           The server did not confirm that. Check the log on Today before you save again.
@@ -112,7 +113,7 @@ export function GutCheck({ send }: { send: Send }) {
         type="button"
         className="save"
         disabled={saving || Object.values(answers).every((answer) => answer === null)}
-        onClick={save}
+        onClick={saveAnswers}
       >
         Save
       </button>

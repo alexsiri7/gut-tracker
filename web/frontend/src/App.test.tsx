@@ -1,5 +1,5 @@
 import { AuthError, type AuthChangeEvent, type Session } from '@supabase/supabase-js'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { App, type Auth } from './App'
 
@@ -48,11 +48,12 @@ function serverAnswers(answer: (path: string, init: RequestInit) => Promise<Resp
 
 const COFFEE = { id: 'c1', kind: 'coffee', had_at: '2026-03-01T08:10:00Z' }
 
-/** Answers every request but the ones to /api/drinks, which get `drinks`. */
+/** Answers the requests to /api/drinks with `drinks`, and has no gut checks. */
 function serverWithDrinks(drinks: (path: string, init: RequestInit) => Response) {
-  return serverAnswers(async (path, init) =>
-    path.startsWith('/api/drinks') ? drinks(path, init) : new Response('{}'),
-  )
+  return serverAnswers(async (path, init) => {
+    if (path.startsWith('/api/drinks')) return drinks(path, init)
+    return new Response(path.startsWith('/api/gut-checks') ? '[]' : '{}')
+  })
 }
 
 async function button(name: string) {
@@ -169,4 +170,25 @@ test('left open past midnight, undo keeps the drink of the day before', async ()
   undo.click()
   await screen.findByText('Nothing logged yet.')
   expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')).toEqual([])
+})
+
+test('a gut check keeps its answers through the GP page and a save the server refuses', async () => {
+  serverAnswers(async (path) =>
+    path === '/api/gut-checks' ? new Response('', { status: 503 }) : new Response('{}'),
+  )
+  const moderateBloating = () =>
+    within(screen.getByRole('radiogroup', { name: 'Bloating' })).getByRole<HTMLInputElement>(
+      'radio',
+      { name: '2 Moderate' },
+    )
+  open('/gut-check', SESSION)
+  await screen.findByRole('heading', { name: 'Gut check' })
+  moderateBloating().click()
+  screen.getByRole('link', { name: 'When to see a GP' }).click()
+  ;(await screen.findByRole('link', { name: 'Back to gut check' })).click()
+  await screen.findByRole('heading', { name: 'Gut check' })
+  expect(moderateBloating().checked).toBe(true)
+  ;(await button('Save')).click()
+  expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
+  expect(moderateBloating().checked).toBe(true)
 })

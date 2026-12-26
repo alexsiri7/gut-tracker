@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import type { Send } from './App'
+import { gutCheckLines, type SavedGutCheck } from './GutCheck'
 
 type Kind = 'coffee' | 'water'
 type Drink = { id: string; kind: Kind; had_at: string }
-/** The drinks of one day, newest first. */
-type Log = { day: string; drinks: Drink[] }
+/** What was logged on one day, each kind newest first. */
+type Log = { day: string; drinks: Drink[]; gutChecks: SavedGutCheck[] }
 
 const NAMES: Record<Kind, string> = { coffee: 'Coffee', water: 'Water' }
 const GLASS_LITRES = 0.25
@@ -19,13 +21,18 @@ export function Today({ send }: { send: Send }) {
   const load = useCallback(async () => {
     const thisLoad = ++latestLoad.current
     const day = localDay(new Date())
-    const response = await send(`/api/drinks?day=${day}`)
-    const drinks: Drink[] | undefined = response?.ok
-      ? await response.json().catch(() => undefined)
-      : undefined
+    async function ask<Entry>(kind: string): Promise<Entry[] | undefined> {
+      const response = await send(`/api/${kind}?day=${day}`)
+      return response?.ok ? response.json().catch(() => undefined) : undefined
+    }
+    const [drinks, gutChecks] = await Promise.all([
+      ask<Drink>('drinks'),
+      ask<SavedGutCheck>('gut-checks'),
+    ])
     if (thisLoad !== latestLoad.current) return
-    setLoadFailed(!drinks)
-    if (drinks) setLog({ day, drinks })
+    const loaded = drinks && gutChecks && { day, drinks, gutChecks }
+    setLoadFailed(!loaded)
+    if (loaded) setLog(loaded)
     else setLog((shown) => (shown?.day === day ? shown : undefined))
   }, [send])
 
@@ -72,6 +79,7 @@ export function Today({ send }: { send: Send }) {
   const glasses = count('water')
   // After a failed load the log may lack the last change, so undo could remove the wrong drink.
   const disabled = !log || loadFailed || changing
+  const entries = log && newestFirst(log)
 
   return (
     <>
@@ -100,6 +108,9 @@ export function Today({ send }: { send: Send }) {
           </button>
         </section>
       </div>
+      <Link className="button" to="/gut-check">
+        Gut check
+      </Link>
       {unconfirmed && (
         <p role="alert">The server did not confirm that. Check the log, then try again.</p>
       )}
@@ -111,17 +122,32 @@ export function Today({ send }: { send: Send }) {
           </button>
         </>
       )}
-      {log?.drinks.length === 0 && <p>Nothing logged yet.</p>}
-      {log?.drinks.map((drink) => (
-        <article key={drink.id} className="entry">
-          <span>{NAMES[drink.kind]}</span>
-          <time dateTime={drink.had_at}>
-            {new Date(drink.had_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+      {entries?.length === 0 && <p>Nothing logged yet.</p>}
+      {entries?.map(({ id, time, lines }) => (
+        <article key={id} className="entry">
+          <div>
+            {lines.map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+          </div>
+          <time dateTime={time}>
+            {new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </time>
         </article>
       ))}
     </>
   )
+}
+
+function newestFirst({ drinks, gutChecks }: Log) {
+  return [
+    ...drinks.map((drink) => ({ id: drink.id, time: drink.had_at, lines: [NAMES[drink.kind]] })),
+    ...gutChecks.map((check) => ({
+      id: check.id,
+      time: check.checked_at,
+      lines: gutCheckLines(check),
+    })),
+  ].sort((a, b) => Date.parse(b.time) - Date.parse(a.time))
 }
 
 /** The phone's calendar date, as YYYY-MM-DD. */

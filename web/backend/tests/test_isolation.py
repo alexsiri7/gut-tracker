@@ -162,6 +162,26 @@ def test_stranger_cannot_read_add_or_remove_drinks(supabase, app, owner, strange
     assert log() == before
 
 
+def test_stranger_cannot_read_or_add_gut_checks(supabase, app, owner, stranger):
+    def log() -> list[dict[str, str | int | None]]:
+        response = app.get("/api/gut-checks", params={"day": "2026-01-02"}, headers=owner.headers)
+        return response.raise_for_status().json()
+
+    answers = {"pain": None, "bloating": 2, "urgency": 0, "stool_type": 4}
+    check = {**answers, "checked_at": "2026-01-01T23:15:00Z", "utc_offset_minutes": 60}
+    app.post("/api/gut-checks", json=check, headers=owner.headers).raise_for_status()
+    before = log()
+    assert before[0].items() >= answers.items()
+
+    read = supabase.get("/rest/v1/gut_checks", headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    planted = supabase.post(
+        "/rest/v1/gut_checks", json={**check, "user_id": owner.id}, headers=stranger
+    )
+    assert planted.is_client_error
+    assert log() == before
+
+
 def test_api_refuses_a_session_that_signed_out(supabase, app):
     person = sign_up(supabase)
     assert app.get("/api/me", headers=person.headers).json()["id"] == person.id

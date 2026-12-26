@@ -1,6 +1,7 @@
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router'
+import { GutCheck } from './GutCheck'
 import { Today } from './Today'
 
 export type Auth = Pick<
@@ -97,6 +98,7 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
         <Routes>
           <Route path="/" element={<Today send={send} />} />
           <Route path="/suspects" element={<Tab title="Suspects" empty="No suspects yet." />} />
+          <Route path="/gut-check/*" element={<GutCheck send={send} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

@@ -1,0 +1,6 @@
+/** The phone's calendar date, as YYYY-MM-DD. */
+export function localDay(time: Date): string {
+  const month = String(time.getMonth() + 1).padStart(2, '0')
+  const date = String(time.getDate()).padStart(2, '0')
+  return `${time.getFullYear()}-${month}-${date}`
+}

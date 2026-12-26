@@ -181,23 +181,132 @@ test('left open past midnight, undo keeps the drink of the day before', async ()
   expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')).toEqual([])
 })
 
+/** Holds back the answers to POSTs until told what to answer. Everything else is an empty list. */
+function serverThatWaits() {
+  let answerWith = (_status: number) => {}
+  const answer = new Promise<number>((resolve) => (answerWith = resolve))
+  const posted: unknown[] = []
+  const fetch = serverAnswers(async (_path, init) => {
+    if (init.method !== 'POST') return new Response('[]')
+    posted.push(JSON.parse(String(init.body)))
+    return new Response(null, { status: await answer })
+  })
+  return { fetch, posted, answerWith }
+}
+
+const bloating = (name: string) =>
+  within(screen.getByRole('radiogroup', { name: 'Bloating' })).getByRole<HTMLInputElement>('radio', {
+    name,
+  })
+
+test('while a gut check is being saved, its answers cannot change', async () => {
+  const { answerWith } = serverThatWaits()
+  open('/gut-check', SESSION)
+  await screen.findByRole('heading', { name: 'Gut check' })
+  bloating('2 Moderate').click()
+  ;(await button('Save')).click()
+  await waitFor(() => expect(bloating('3 Severe').matches(':disabled')).toBe(true))
+  answerWith(201)
+  await screen.findByRole('heading', { name: 'Today' })
+  expect(screen.queryByText('Your entry was saved.')).toBeNull()
+})
+
+test.each([
+  { page: 'Suspects', status: 201, says: 'was saved' },
+  { page: 'When to see a GP', status: 201, says: 'was saved' },
+  { page: 'Suspects', status: 503, says: 'did not confirm' },
+])('a gut check whose save ends on $page with $status', async ({ page, status, says }) => {
+  const { answerWith } = serverThatWaits()
+  open('/gut-check', SESSION)
+  await screen.findByRole('heading', { name: 'Gut check' })
+  bloating('2 Moderate').click()
+  ;(await button('Save')).click()
+  screen.getByRole('link', { name: page }).click()
+  await screen.findByRole('heading', { name: page })
+  answerWith(status)
+  await screen.findByText(new RegExp(says))
+  screen.getByRole('heading', { name: page })
+  ;(await button('OK')).click()
+  await waitFor(() => expect(screen.queryByText(new RegExp(says))).toBeNull())
+})
+
+test('answers saved from the page on GPs are not offered again', async () => {
+  const { answerWith } = serverThatWaits()
+  open('/gut-check', SESSION)
+  await screen.findByRole('heading', { name: 'Gut check' })
+  bloating('2 Moderate').click()
+  ;(await button('Save')).click()
+  screen.getByRole('link', { name: 'When to see a GP' }).click()
+  answerWith(201)
+  await screen.findByText('Your entry was saved.')
+  ;(await screen.findByRole('link', { name: 'Back to gut check' })).click()
+  await screen.findByRole('heading', { name: 'Gut check' })
+  expect(bloating('2 Moderate').checked).toBe(false)
+})
+
+test('a gut check whose save ends on a new form leaves that form alone', async () => {
+  const { answerWith } = serverThatWaits()
+  open('/gut-check', SESSION)
+  await screen.findByRole('heading', { name: 'Gut check' })
+  bloating('2 Moderate').click()
+  ;(await button('Save')).click()
+  screen.getByRole('link', { name: 'Today' }).click()
+  ;(await screen.findByRole('link', { name: 'Gut check' })).click()
+  await screen.findByRole('heading', { name: 'Gut check' })
+  bloating('3 Severe').click()
+  answerWith(201)
+  await screen.findByText('Your entry was saved.')
+  expect(bloating('3 Severe').checked).toBe(true)
+})
+
+test('a gut check whose save ends on Today joins the log', async () => {
+  const { fetch, answerWith } = serverThatWaits()
+  open('/gut-check', SESSION)
+  await screen.findByRole('heading', { name: 'Gut check' })
+  bloating('2 Moderate').click()
+  ;(await button('Save')).click()
+  screen.getByRole('link', { name: 'Today' }).click()
+  await screen.findByText('Nothing logged yet.')
+  const loads = () => fetch.mock.calls.filter(([path]) => path.startsWith('/api/gut-checks?')).length
+  const before = loads()
+  answerWith(201)
+  await waitFor(() => expect(loads()).toBe(before + 1))
+})
+
+test('when only gut checks fail to load, the log says so and drinks still count', async () => {
+  serverAnswers(async (path) => {
+    if (path.startsWith('/api/gut-checks')) return new Response('', { status: 503 })
+    return new Response(path.startsWith('/api/drinks') ? JSON.stringify([COFFEE]) : '{}')
+  })
+  open('/', SESSION)
+  await screen.findByText("Not all of today's log could be loaded.")
+  await button('Add coffee')
+  await button('Undo coffee')
+  expect(screen.getByRole('status', { name: 'Coffees' }).textContent).toBe('1')
+  expect(screen.getAllByRole('article')).toHaveLength(1)
+})
+
+test('a log that could not be loaded is not called empty', async () => {
+  serverAnswers(async (path) =>
+    path.startsWith('/api/gut-checks') ? new Response('', { status: 503 }) : new Response('[]'),
+  )
+  open('/', SESSION)
+  await screen.findByText("Not all of today's log could be loaded.")
+  expect(screen.queryByText('Nothing logged yet.')).toBeNull()
+})
+
 test('a gut check keeps its answers through the GP page and a save the server refuses', async () => {
   serverAnswers(async (path) =>
     path === '/api/gut-checks' ? new Response('', { status: 503 }) : new Response('{}'),
   )
-  const moderateBloating = () =>
-    within(screen.getByRole('radiogroup', { name: 'Bloating' })).getByRole<HTMLInputElement>(
-      'radio',
-      { name: '2 Moderate' },
-    )
   open('/gut-check', SESSION)
   await screen.findByRole('heading', { name: 'Gut check' })
-  moderateBloating().click()
+  bloating('2 Moderate').click()
   screen.getByRole('link', { name: 'When to see a GP' }).click()
   ;(await screen.findByRole('link', { name: 'Back to gut check' })).click()
   await screen.findByRole('heading', { name: 'Gut check' })
-  expect(moderateBloating().checked).toBe(true)
+  expect(bloating('2 Moderate').checked).toBe(true)
   ;(await button('Save')).click()
   expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
-  expect(moderateBloating().checked).toBe(true)
+  expect(bloating('2 Moderate').checked).toBe(true)
 })

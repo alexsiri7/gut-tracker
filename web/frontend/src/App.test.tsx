@@ -358,6 +358,7 @@ function openCheckIn(saved: () => CheckIn[]) {
   return {
     weight: () => field('Weight (kg)'),
     waist: () => field('Waist (cm)'),
+    loads: () => fetch.mock.calls.filter(([path]) => path === '/api/weekly-measures'),
     puts: () => fetch.mock.calls.filter(([, init]) => init.method === 'PUT'),
   }
 }
@@ -376,14 +377,16 @@ test('in a new week, a measure skipped last time starts from its last value', as
 })
 
 test('left open into the next week, the check-in starts again from that week', async () => {
-  const { weight, waist } = openCheckIn(() => [
+  const { weight, waist, loads } = openCheckIn(() => [
     checkIn('2026-03-09', 83.7, null),
     checkIn('2026-03-02', 84, 94),
   ])
   await screen.findByText(/You checked in this week/)
   fireEvent.change(await weight(), { target: { value: '83' } })
   reopenPhone()
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  await new Promise((resolve) => setTimeout(resolve))
+  // Loading again would take the form, and what was typed, off the screen.
+  expect(loads()).toHaveLength(1)
   expect((await weight()).value).toBe('83')
 
   vi.setSystemTime(new Date(2026, 2, 16, 8))

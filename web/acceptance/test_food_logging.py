@@ -64,7 +64,6 @@ def test_wrong_suggestion(phone, recognition, photo):
     expect(meal).not_to_contain_text("Onion")
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#5 and #10")
 def test_corrected_later(phone, photo):
     phone.rate_symptoms(bloating=2)
     phone.log_meal(photo, "Soup", foods=("Leek soup",), ingredients=("Onion",))

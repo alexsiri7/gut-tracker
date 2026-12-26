@@ -154,7 +154,6 @@ def test_connected_before_the_first_log_entry(phone, google, refresh_sleep):
         phone.expect_sleep(timedelta(hours=7, minutes=days_ago))
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#10")
 def test_tracker_not_worn(phone, google):
     phone.at(at("09:00", days_ago=3))
     phone.add_coffee()

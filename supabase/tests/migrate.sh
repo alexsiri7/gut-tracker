@@ -4,7 +4,7 @@
 set -euo pipefail
 export PGOPTIONS="--client-min-messages=warning"
 cd "$(dirname "$0")/.."
-url=${DB_URL:-$(npx --yes supabase@3.8.0 status --env --output-format text | sed -n 's/^DB_URL="\?\([^"]*\)"\?$/\1/p')}
+url=${DB_URL:?Set the variables of the local stack first}
 case $url in
   *@127.0.0.1:* | *@localhost:*) ;;
   *) echo "This deletes everything of gut-tracker, so it only runs on a local stack." >&2; exit 1 ;;

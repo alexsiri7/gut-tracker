@@ -100,8 +100,8 @@ jobs:
           set +a
           cd web/backend
           uv run --locked pytest tests/test_isolation.py
-      - name: Release twice to a database that another app already uses
-        run: supabase/tests/migrate.sh
+          # Last, since it empties the stack's database and migrates it as a release does.
+          ../../supabase/tests/migrate.sh
 
   acceptance:
     name: Acceptance

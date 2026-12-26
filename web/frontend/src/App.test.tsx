@@ -177,6 +177,35 @@ test('an answer the user did not ask Google for is not used', async () => {
   expect(fetch.mock.calls.filter(([, init]) => init.method === 'POST')).toEqual([])
 })
 
+test('reopened while a tap is loading its result, undo waits for the newest log', async () => {
+  const loads: ((drinks: object[]) => void)[] = []
+  let tapped = false
+  const answer = serverAnswers(async (path, init) => {
+    if (init.method === 'POST') {
+      tapped = true
+      return new Response('', { status: 201 })
+    }
+    if (!path.startsWith('/api/drinks')) return new Response(path === '/api/me' ? '{}' : '[]')
+    if (!tapped) return new Response(JSON.stringify([COFFEE]))
+    return new Promise((resolve) => {
+      loads.push((drinks) => resolve(new Response(JSON.stringify(drinks))))
+    })
+  })
+  open('/', SESSION)
+  ;(await button('Add coffee')).click()
+  await waitFor(() => expect(loads).toHaveLength(1))
+  document.dispatchEvent(new Event('visibilitychange'))
+  await waitFor(() => expect(loads).toHaveLength(2))
+  loads[0]!([{ ...COFFEE, id: 'c2' }, COFFEE])
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Undo coffee' }).disabled).toBe(true)
+  loads[1]!([{ ...COFFEE, id: 'c2' }, COFFEE])
+  ;(await button('Undo coffee')).click()
+  await waitFor(() =>
+    expect(answer.mock.calls.map(([path]) => path)).toContain('/api/drinks/c2'),
+  )
+})
+
 test('left open past midnight, undo keeps the drink of the day before', async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 2, 1, 12) })
   const fetch = serverWithDrinks((path) =>

@@ -41,8 +41,9 @@ export function Today(props: {
   const [changing, setChanging] = useState(false)
   const [unconfirmed, setUnconfirmed] = useState(false)
   const latestLoad = useRef(0)
+  const newestLoad = useRef<Promise<void>>(undefined)
 
-  const load = useCallback(async () => {
+  const loadOnce = useCallback(async () => {
     const thisLoad = ++latestLoad.current
     const day = localDay(new Date())
     const [drinks, gutChecks, checkIns, meals] = await Promise.all([
@@ -51,7 +52,7 @@ export function Today(props: {
       getList<CheckIn>(send, '/api/weekly-measures'),
       getList<Meal>(send, `/api/meals?day=${day}`),
     ])
-    if (thisLoad !== latestLoad.current) return
+    if (thisLoad !== latestLoad.current) return newestLoad.current
     setFailed({ drinks: !drinks, any: !drinks || !gutChecks || !checkIns || !meals })
     setLog((shown) => {
       const kept = shown?.day === day ? shown : undefined
@@ -64,6 +65,9 @@ export function Today(props: {
       }
     })
   }, [send])
+
+  /** Ends when the newest load does, so that what is shown then includes what this one was for. */
+  const load = useCallback(() => (newestLoad.current = loadOnce()), [loadOnce])
   useLoadWhenShown(load, savesAway)
 
   async function change(path: string, init: RequestInit) {

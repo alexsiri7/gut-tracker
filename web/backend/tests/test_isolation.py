@@ -5,13 +5,14 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from main import create_app
+from main import SCHEMA, create_app
 
 STACK = ("API_URL", "PUBLISHABLE_KEY", "DB_URL")
 if missing := [name for name in STACK if name not in os.environ]:
@@ -23,7 +24,7 @@ if missing := [name for name in STACK if name not in os.environ]:
 IMAGE = b"\xff\xd8\xff-meal"
 TABLES_WITHOUT_RLS = """
     select relname from pg_class
-    where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and not relrowsecurity
+    where relnamespace = 'gut_tracker'::regnamespace and relkind in ('r', 'p') and not relrowsecurity
 """
 
 
@@ -35,7 +36,11 @@ class Person:
 
 @pytest.fixture(scope="module")
 def supabase() -> Iterator[httpx.Client]:
-    headers = {"apikey": os.environ["PUBLISHABLE_KEY"]}
+    headers = {
+        "apikey": os.environ["PUBLISHABLE_KEY"],
+        "Accept-Profile": SCHEMA,
+        "Content-Profile": SCHEMA,
+    }
     with httpx.Client(base_url=os.environ["API_URL"], headers=headers, timeout=60) as client:
         yield client
 
@@ -61,7 +66,7 @@ def stranger(request: pytest.FixtureRequest, supabase: httpx.Client) -> dict[str
 
 def upload(supabase: httpx.Client, path: str, headers: dict[str, str]) -> httpx.Response:
     return supabase.post(
-        f"/storage/v1/object/photos/{path}",
+        f"/storage/v1/object/gut-tracker-photos/{path}",
         content=IMAGE,
         headers={**headers, "Content-Type": "image/jpeg"},
     )
@@ -76,19 +81,21 @@ def photo(supabase: httpx.Client, owner: Person) -> str:
 
 def list_folder(supabase: httpx.Client, folder: str, headers: dict[str, str]) -> list[str]:
     response = supabase.post(
-        "/storage/v1/object/list/photos", json={"prefix": folder}, headers=headers
+        "/storage/v1/object/list/gut-tracker-photos", json={"prefix": folder}, headers=headers
     )
     return [entry["name"] for entry in response.raise_for_status().json()]
 
 
 def sign_url(supabase: httpx.Client, photo: str, headers: dict[str, str]) -> httpx.Response:
     return supabase.post(
-        f"/storage/v1/object/sign/photos/{photo}", json={"expiresIn": 60}, headers=headers
+        f"/storage/v1/object/sign/gut-tracker-photos/{photo}",
+        json={"expiresIn": 60},
+        headers=headers,
     )
 
 
 def test_owner_reads_their_photo(supabase, owner, photo):
-    response = supabase.get(f"/storage/v1/object/photos/{photo}", headers=owner.headers)
+    response = supabase.get(f"/storage/v1/object/gut-tracker-photos/{photo}", headers=owner.headers)
     assert response.content == IMAGE
     assert list_folder(supabase, owner.id, owner.headers) == ["meal.jpg"]
 
@@ -98,7 +105,7 @@ def test_owner_reads_their_photo(supabase, owner, photo):
     ["object", "object/public", "object/authenticated", "object/info", "render/image/public"],
 )
 def test_stranger_gets_nothing_from_a_photo_address(supabase, photo, stranger, address):
-    response = supabase.get(f"/storage/v1/{address}/photos/{photo}", headers=stranger)
+    response = supabase.get(f"/storage/v1/{address}/gut-tracker-photos/{photo}", headers=stranger)
     assert response.is_client_error
     assert IMAGE not in response.content
 
@@ -113,7 +120,7 @@ def test_stranger_cannot_list_sign_or_add_photos(supabase, owner, photo, strange
 def test_tables_are_closed_until_granted(supabase, owner):
     with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
         assert db.execute(TABLES_WITHOUT_RLS).fetchall() == []
-        db.execute("create table public.probe as select 1 as id")
+        db.execute("create table gut_tracker.probe as select 1 as id")
         try:
             db.execute("notify pgrst, 'reload schema'")
             # The table check above must be able to fail.
@@ -122,7 +129,7 @@ def test_tables_are_closed_until_granted(supabase, owner):
             assert supabase.get("/rest/v1/probe").status_code == 401
             assert supabase.get("/rest/v1/probe", headers=owner.headers).status_code == 403
         finally:
-            db.execute("drop table public.probe")
+            db.execute("drop table gut_tracker.probe")
 
 
 def wait_until_known(supabase: httpx.Client) -> None:
@@ -137,6 +144,7 @@ def wait_until_known(supabase: httpx.Client) -> None:
 def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("SUPABASE_URL", os.environ["API_URL"])
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", os.environ["PUBLISHABLE_KEY"])
+    monkeypatch.setenv("ALLOWED_EMAILS", "@example.com")
     with TestClient(create_app()) as app:
         yield app
 
@@ -162,6 +170,176 @@ def test_stranger_cannot_read_add_or_remove_drinks(supabase, app, owner, strange
     assert log() == before
 
 
+def test_stranger_cannot_read_or_add_gut_checks(supabase, app, owner, stranger):
+    def log() -> list[dict[str, str | int | None]]:
+        response = app.get("/api/gut-checks", params={"day": "2026-01-02"}, headers=owner.headers)
+        return response.raise_for_status().json()
+
+    answers = {"pain": None, "bloating": 2, "urgency": 0, "stool_type": 4}
+    check = {**answers, "checked_at": "2026-01-01T23:15:00Z", "utc_offset_minutes": 60}
+    app.post("/api/gut-checks", json=check, headers=owner.headers).raise_for_status()
+    before = log()
+    assert before[0].items() >= answers.items()
+
+    read = supabase.get("/rest/v1/gut_checks", headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    planted = supabase.post(
+        "/rest/v1/gut_checks", json={**check, "user_id": owner.id}, headers=stranger
+    )
+    assert planted.is_client_error
+    assert log() == before
+
+
+def check_ins(app: TestClient, person: Person) -> list[dict[str, Any]]:
+    response = app.get("/api/weekly-measures", headers=person.headers)
+    return response.raise_for_status().json()
+
+
+def save_check_in(
+    app: TestClient, person: Person, measured_at: str, weight: float | None, waist: float | None
+) -> None:
+    check_in = {
+        "weight_kg": weight,
+        "waist_cm": waist,
+        "measured_at": measured_at,
+        "utc_offset_minutes": 60,
+    }
+    app.put("/api/weekly-measures", json=check_in, headers=person.headers).raise_for_status()
+
+
+def test_stranger_cannot_read_or_change_weekly_measures(supabase, app, owner, stranger):
+    save_check_in(app, owner, "2026-03-04T08:00:00Z", 83.7, 94)
+    before = check_ins(app, owner)
+    assert [check_in["weight_kg"] for check_in in before] == [83.7]
+
+    table = "/rest/v1/weekly_measures"
+    read = supabase.get(table, headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    # One in a new week, and one that would replace the owner's.
+    for measured_at in ("2026-03-11T08:00:00Z", "2026-03-04T09:00:00Z"):
+        planted = supabase.post(
+            table,
+            json={
+                "user_id": owner.id,
+                "weight_kg": 50,
+                "measured_at": measured_at,
+                "utc_offset_minutes": 60,
+            },
+            headers={**stranger, "Prefer": "resolution=merge-duplicates"},
+        )
+        assert planted.is_client_error
+    supabase.patch(
+        table, params={"user_id": f"eq.{owner.id}"}, json={"weight_kg": 50}, headers=stranger
+    )
+    assert check_ins(app, owner) == before
+
+
+@pytest.mark.parametrize(
+    "measures",
+    [
+        {"weight_kg": 19.9},
+        {"weight_kg": 400.1},
+        {"waist_cm": 29.9},
+        {"waist_cm": 300.1},
+        {"weight_kg": None, "waist_cm": None},
+    ],
+)
+def test_the_table_refuses_a_mistyped_or_empty_check_in(supabase, measures):
+    person = sign_up(supabase)
+    row = {"measured_at": "2026-03-04T08:00:00Z", "utc_offset_minutes": 60}
+    table = "/rest/v1/weekly_measures"
+    # Violating a check constraint is Postgres error 23514.
+    refused = supabase.post(table, json={**row, **measures}, headers=person.headers)
+    assert refused.json()["code"] == "23514"
+    supabase.post(table, json={**row, "weight_kg": 83.7}, headers=person.headers).raise_for_status()
+
+
+def test_a_week_keeps_its_last_check_in(supabase, app):
+    person = sign_up(supabase)
+    save_check_in(app, person, "2026-03-02T08:00:00Z", 83.7, 94)
+    # Sunday 23:30 and Monday 00:30 on the phone.
+    save_check_in(app, person, "2026-03-08T22:30:00Z", 82.9, None)
+    save_check_in(app, person, "2026-03-08T23:30:00Z", 82.5, 93.5)
+    saved = [(c["week"], c["day"], c["weight_kg"], c["waist_cm"]) for c in check_ins(app, person)]
+    assert saved == [
+        ("2026-03-09", "2026-03-09", 82.5, 93.5),
+        ("2026-03-02", "2026-03-08", 82.9, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"name": ""},
+        {"name": "x" * 101},
+        {"foods": [""]},
+        {"foods": [None]},
+        {"ingredients": ["x" * 101]},
+        {"ingredients": ["x"] * 51},
+    ],
+)
+def test_the_table_refuses_a_meal_the_app_could_not_read(supabase, owner, details):
+    row = {"id": str(uuid.uuid4()), "eaten_at": "2026-01-03T08:00:00Z", "utc_offset_minutes": 0}
+    refused = supabase.post("/rest/v1/meals", json={**row, **details}, headers=owner.headers)
+    assert refused.json()["code"] == "23514"
+    largest = {"name": "x" * 100, "foods": ["x" * 100] * 50}
+    supabase.post(
+        "/rest/v1/meals", json={**row, **largest}, headers=owner.headers
+    ).raise_for_status()
+
+
+def test_stranger_cannot_read_add_or_replace_meals(supabase, app, stranger):
+    owner = sign_up(supabase)
+    meal_id = str(uuid.uuid4())
+    address = f"/api/meals/{meal_id}"
+    meal = {
+        "name": "Soup",
+        "foods": ["Leek soup"],
+        "ingredients": ["Onion"],
+        "eaten_at": "2026-01-01T23:15:00Z",
+        "utc_offset_minutes": 60,
+    }
+
+    def log() -> list[dict]:
+        response = app.get("/api/meals", params={"day": "2026-01-02"}, headers=owner.headers)
+        return response.raise_for_status().json()
+
+    # A save whose answer got lost is repeated.
+    for _ in range(2):
+        app.put(f"{address}/photo", content=IMAGE, headers=owner.headers).raise_for_status()
+        app.put(address, json=meal, headers=owner.headers).raise_for_status()
+    assert log() == [{"id": meal_id, **meal}]
+    assert app.get(f"{address}/photo", headers=owner.headers).content == IMAGE
+
+    assert app.get(address, headers=stranger).status_code in (401, 404)
+    assert app.get(f"{address}/photo", headers=stranger).status_code in (401, 404)
+    assert app.put(address, json={**meal, "name": "Mine"}, headers=stranger).is_error
+    read = supabase.get("/rest/v1/meals", headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    planted = {**meal, "id": str(uuid.uuid4()), "user_id": owner.id}
+    assert supabase.post("/rest/v1/meals", json=planted, headers=stranger).is_client_error
+    supabase.patch(
+        "/rest/v1/meals", params={"id": f"eq.{meal_id}"}, json={"name": "Mine"}, headers=stranger
+    )
+    assert log() == [{"id": meal_id, **meal}]
+
+
+def sleep(start: str, end: str, *, offset: str = "0s", minutes: int = 440, **metadata: Any) -> dict:
+    """A finished main sleep, as Google describes it."""
+    return {
+        "sleep": {
+            "interval": {
+                "startTime": start,
+                "startUtcOffset": offset,
+                "endTime": end,
+                "endUtcOffset": offset,
+            },
+            "metadata": {"mainSleep": True, "processed": True, **metadata},
+            "summary": {"minutesAsleep": str(minutes)},
+        }
+    }
+
+
 def test_stranger_cannot_reach_a_google_health_connection(supabase, app, owner, stranger):
     """Neither the access to Google Health nor the nights imported with it."""
 
@@ -169,17 +347,10 @@ def test_stranger_cannot_reach_a_google_health_connection(supabase, app, owner, 
         response = supabase.get(f"/rest/v1/{table}", headers=owner.headers)
         return response.raise_for_status().json()
 
-    night = {
-        "interval": {
-            "startTime": "2026-01-01T23:00:00Z",
-            "startUtcOffset": "0s",
-            "endTime": "2026-01-02T07:00:00Z",
-            "endUtcOffset": "0s",
-        },
-        "metadata": {"mainSleep": True},
-        "summary": {"minutesAsleep": "440"},
+    points = {
+        "token": "google-token",
+        "data_points": [sleep("2026-01-01T23:00:00Z", "2026-01-02T07:00:00Z")],
     }
-    points = {"data_points": [{"sleep": night}]}
     token = {"refresh_token": "google-token"}
     merge = {"Prefer": "resolution=merge-duplicates"}
     supabase.post(
@@ -205,7 +376,7 @@ def test_stranger_cannot_reach_a_google_health_connection(supabase, app, owner, 
         call = supabase.post(
             f"/rest/v1/rpc/{name}", json={**arguments, "owner": owner.id}, headers=stranger
         )
-        assert call.is_client_error or call.json() is None
+        assert call.is_client_error or call.text in ("", "null")
     app.delete("/api/google-health", headers=stranger)
     assert (rows("google_health"), rows("nights")) == before
 
@@ -221,10 +392,117 @@ def test_connection_state_does_not_show_the_google_token(supabase, app):
 
 
 @pytest.mark.parametrize("role", ["anon", "authenticated"])
-def test_the_refresh_of_all_users_is_closed_to_the_api(role):
+@pytest.mark.parametrize("routine", ["secret", "refresh_sleep_of", "refresh_sleep"])
+def test_the_refresh_of_all_users_is_closed_to_the_api(role, routine):
     with psycopg.connect(os.environ["DB_URL"]) as db:
-        reachable = db.execute("select has_schema_privilege(%s, 'private', 'usage')", (role,))
-        assert reachable.fetchone() == (False,)
+        allowed = db.execute(
+            "select has_function_privilege(%s, oid, 'execute') from pg_proc"
+            " where pronamespace = 'gut_tracker'::regnamespace and proname = %s",
+            (role, routine),
+        )
+        assert allowed.fetchall() == [(False,)]
+
+
+@pytest.fixture
+def connected(supabase: httpx.Client) -> Person:
+    """Someone whose Google Health access is `google-token`."""
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    return person
+
+
+def record_sleep(
+    supabase: httpx.Client, person: Person, *points: dict, token: str = "google-token"
+) -> list[tuple[str, int]]:
+    """The day and minutes of every night after recording what Google answered."""
+    supabase.post(
+        "/rest/v1/rpc/record_sleep",
+        json={"token": token, "data_points": points or None},
+        headers=person.headers,
+    ).raise_for_status()
+    nights = supabase.get(
+        "/rest/v1/nights",
+        params={"select": "day,minutes_asleep", "order": "day"},
+        headers=person.headers,
+    )
+    return [(night["day"], night["minutes_asleep"]) for night in nights.raise_for_status().json()]
+
+
+NIGHT = ("2026-01-01T23:00:00Z", "2026-01-02T07:00:00Z")
+
+
+@pytest.mark.parametrize(
+    ("change", "nights"),
+    [
+        ({}, [("2026-01-02", 440)]),
+        ({"nap": True}, []),
+        ({"processed": False}, []),
+        ({"processed": None}, []),
+        ({"mainSleep": False}, []),
+        ({"minutes": 0}, []),
+    ],
+)
+def test_only_a_finished_main_sleep_is_a_night(supabase, connected, change, nights):
+    assert record_sleep(supabase, connected, sleep(*NIGHT, **change)) == nights
+
+
+def test_a_day_has_one_night_which_a_later_import_revises(supabase, connected):
+    nap = ("2026-01-02T13:00:00Z", "2026-01-02T14:00:00Z")
+    first = record_sleep(
+        supabase, connected, sleep(*nap, minutes=50), sleep(*NIGHT), sleep(*nap, minutes=40)
+    )
+    assert first == [("2026-01-02", 440)]
+    assert record_sleep(supabase, connected, sleep(*NIGHT, minutes=430)) == [("2026-01-02", 430)]
+
+
+def test_a_night_belongs_to_the_day_the_user_woke_where_they_were(supabase, connected):
+    """Both ended on 2 January in UTC."""
+    west = sleep("2026-01-01T22:00:00Z", "2026-01-02T05:00:00Z", offset="-28800s", minutes=400)
+    east = sleep("2026-01-02T09:00:00Z", "2026-01-02T16:00:00Z", offset="50400s", minutes=410)
+    nights = [("2026-01-01", 400), ("2026-01-03", 410)]
+    assert record_sleep(supabase, connected, west, east) == nights
+
+
+def test_an_answer_about_access_that_is_gone_changes_nothing(supabase, app, connected):
+    def state() -> dict[str, Any]:
+        return app.get("/api/google-health", headers=connected.headers).json()
+
+    before = state()
+    for points in ([], [sleep(*NIGHT)]):
+        assert record_sleep(supabase, connected, *points, token="replaced") == []
+    assert state() == before
+    supabase.delete(
+        "/rest/v1/google_health",
+        params={"user_id": f"eq.{connected.id}"},
+        headers=connected.headers,
+    ).raise_for_status()
+    assert record_sleep(supabase, connected, sleep(*NIGHT)) == []
+
+
+@pytest.mark.parametrize(
+    ("table", "entry", "time"),
+    [
+        ("drinks", {"kind": "coffee"}, "had_at"),
+        ("gut_checks", {"bloating": 1}, "checked_at"),
+        ("weekly_measures", {"weight_kg": 80}, "measured_at"),
+        ("meals", {"id": str(uuid.uuid4())}, "eaten_at"),
+    ],
+)
+def test_sleep_is_imported_from_the_first_entry_of_any_kind(
+    supabase, connected, table, entry, time
+):
+    def start() -> str | None:
+        response = supabase.post(
+            "/rest/v1/rpc/sleep_import_start", json={}, headers=connected.headers
+        )
+        return response.raise_for_status().json()
+
+    assert start() is None
+    row = {**entry, time: "2026-01-02T08:00:00Z", "utc_offset_minutes": 0}
+    supabase.post(f"/rest/v1/{table}", json=row, headers=connected.headers).raise_for_status()
+    assert start() == "2026-01-02"
 
 
 def test_api_refuses_a_session_that_signed_out(supabase, app):

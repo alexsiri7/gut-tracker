@@ -1,6 +1,10 @@
-"""One test per scenario of openspec/specs/food-logging/spec.md."""
+"""One test per scenario of openspec/specs/food-logging/spec.md, and some of saving by hand."""
+
+import io
+import re
 
 import pytest
+from PIL import Image
 from playwright.sync_api import expect
 
 from clock import at
@@ -25,7 +29,6 @@ def test_meal_photographed(phone, recognition, photo):
     expect(phone.photo_of(meal)).not_to_have_js_property("naturalWidth", 0)
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#7")
 def test_earlier_photo_chosen(phone, photo):
     phone.at(at("12:35"))
     phone.choose_photo(photo)
@@ -61,7 +64,7 @@ def test_wrong_suggestion(phone, recognition, photo):
     expect(meal).not_to_contain_text("Onion")
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#7 and #10")
+@pytest.mark.xfail(raises=AssertionError, reason="#5 and #10")
 def test_corrected_later(phone, photo):
     phone.rate_symptoms(bloating=2)
     phone.log_meal(photo, "Soup", foods=("Leek soup",), ingredients=("Onion",))
@@ -196,7 +199,6 @@ def test_hidden_ingredient_unanswered(phone, recognition, photo):
     expect(phone.unconfirmed(meal, "Garlic")).to_be_visible()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#7")
 def test_recognition_fails(phone, photo):
     phone.at(at("12:35"))
     phone.take_photo(photo)
@@ -216,3 +218,52 @@ def test_recognition_fails(phone, photo):
     phone.open_today()
     expect(meal).to_contain_text("Porridge")
     expect(meal).to_contain_text("Honey")
+
+
+def test_saved_meal_corrected(phone, photo):
+    """The part of "Corrected later" that shows in the log."""
+    phone.log_meal(photo, "Soup", foods=("Leek soup",), ingredients=("Onion",))
+    phone.edit(phone.entry("Soup"))
+    phone.remove("Leek soup")
+    phone.add_food("Mushroom soup")
+    phone.remove("Onion")
+    phone.add_ingredient("Cream")
+    phone.set_time_eaten(at("08:05"))
+    phone.save()
+
+    phone.open_today()
+    expect(phone.entries).to_have_count(1)
+    for shown in ("Mushroom soup", "Cream", "08:05"):
+        expect(phone.entries).to_contain_text(shown)
+    for replaced in ("Leek soup", "Onion"):
+        expect(phone.entries).not_to_contain_text(replaced)
+
+
+def test_stored_photo(phone, tmp_path):
+    """What is stored of a camera's photo is smaller, and does not say where it was taken."""
+    taken = Image.effect_noise((4000, 3000), 60).convert("RGB")
+    exif = taken.getexif()
+    exif.get_ifd(0x8825).update({1: "N", 2: (51.0, 30.0, 26.0), 3: "W", 4: (0.0, 7.0, 39.0)})
+    path = tmp_path / "camera.jpg"
+    taken.save(path, exif=exif)
+    assert Image.open(path).getexif().get_ifd(0x8825)
+
+    with phone.page.expect_request(re.compile(r"/api/meals/[^/]+/photo$")) as upload:
+        phone.log_meal(path, "Soup")
+    session = {"Authorization": f"Bearer {phone.access_token}"}
+    answer = phone.page.context.request.get(upload.value.url, headers=session)
+    stored = Image.open(io.BytesIO(answer.body()))
+    assert stored.size == (1600, 1200)
+    assert not stored.getexif()
+
+
+def test_photo_not_stored(phone, photo):
+    phone.page.route("**/api/meals/*/photo", lambda route: route.fulfill(status=503))
+    phone.take_photo(photo)
+    phone.page.get_by_role("textbox", name="Name").fill("Soup")
+    phone.page.get_by_role("button", name="Save", exact=True).click()
+    expect(phone.page.get_by_role("alert")).to_contain_text("did not confirm")
+    expect(phone.page.get_by_role("textbox", name="Name")).to_have_value("Soup")
+
+    phone.open_today()
+    expect(phone.nothing_logged).to_be_visible()

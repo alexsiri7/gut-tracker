@@ -3,13 +3,14 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Request
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
@@ -21,6 +22,9 @@ from google_health import AccessRefused, Google, GoogleHealth, Tokens
 logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).parent
+# The Supabase projects are shared with other apps. This one's tables are here.
+SCHEMA = "gut_tracker"
+BUCKET = "gut-tracker-photos"
 
 # Every route that returns a user's data belongs on this router.
 signed_in = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
@@ -31,10 +35,13 @@ async def me(user: CurrentUser) -> User:
     return user
 
 
+UtcOffsetMinutes = Annotated[int, Field(ge=-840, le=840)]
+
+
 class NewDrink(BaseModel):
     kind: Literal["coffee", "water"]
     had_at: AwareDatetime
-    utc_offset_minutes: Annotated[int, Field(ge=-840, le=840)]
+    utc_offset_minutes: UtcOffsetMinutes
 
 
 class Database:
@@ -42,7 +49,11 @@ class Database:
 
     def __init__(self, request: Request, token: AccessToken) -> None:
         self.supabase: httpx.AsyncClient = request.app.state.supabase
-        self.headers = {"Authorization": f"Bearer {token}"}
+        self.headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept-Profile": SCHEMA,
+            "Content-Profile": SCHEMA,
+        }
 
     async def ask(
         self, method: str, table: str, headers: dict[str, str] | None = None, **options: Any
@@ -88,6 +99,194 @@ async def remove_drink(drink_id: UUID, db: Db) -> None:
     await db.ask("DELETE", "drinks", params={"id": f"eq.{drink_id}"})
 
 
+Rating = Annotated[int, Field(ge=0, le=3)]
+
+
+class Answers(BaseModel):
+    """What one gut check recorded. None is a symptom not rated, or no bowel movement."""
+
+    pain: Rating | None
+    bloating: Rating | None
+    urgency: Rating | None
+    stool_type: Annotated[int, Field(ge=1, le=7)] | None
+
+
+class NewGutCheck(Answers):
+    checked_at: AwareDatetime
+    utc_offset_minutes: UtcOffsetMinutes
+
+
+class GutCheck(Answers):
+    id: UUID
+    checked_at: AwareDatetime
+
+
+@signed_in.get("/gut-checks")
+async def list_gut_checks(day: date, db: Db) -> list[GutCheck]:
+    """The gut checks of one day of the phone's calendar, newest first."""
+    response = await db.ask(
+        "GET",
+        "gut_checks",
+        params={
+            "select": "id,pain,bloating,urgency,stool_type,checked_at",
+            "day": f"eq.{day}",
+            "order": "checked_at.desc,id.desc",
+        },
+    )
+    return response.json()
+
+
+@signed_in.post("/gut-checks", status_code=201, response_class=Response)
+async def add_gut_check(check: NewGutCheck, db: Db) -> None:
+    await db.ask("POST", "gut_checks", json=check.model_dump(mode="json"))
+
+
+class NewCheckIn(BaseModel):
+    """A weekly check-in. None is a measure that was skipped."""
+
+    weight_kg: Annotated[Decimal, Field(ge=20, le=400, decimal_places=1)] | None
+    waist_cm: Annotated[Decimal, Field(ge=30, le=300, decimal_places=1)] | None
+    measured_at: AwareDatetime
+    utc_offset_minutes: UtcOffsetMinutes
+
+
+class CheckIn(BaseModel):
+    week: date
+    day: date
+    weight_kg: float | None
+    waist_cm: float | None
+    measured_at: AwareDatetime
+
+
+@signed_in.get("/weekly-measures")
+async def list_check_ins(db: Db) -> list[CheckIn]:
+    """Every weekly check-in, newest first."""
+    response = await db.ask(
+        "GET",
+        "weekly_measures",
+        params={"select": "week,day,weight_kg,waist_cm,measured_at", "order": "week.desc"},
+    )
+    return response.json()
+
+
+@signed_in.put("/weekly-measures", status_code=204)
+async def save_check_in(check_in: NewCheckIn, db: Db) -> None:
+    """Replaces the check-in of the same week, if there is one."""
+    await db.ask(
+        "POST",
+        "weekly_measures",
+        headers={"Prefer": "resolution=merge-duplicates"},
+        json=check_in.model_dump(mode="json"),
+    )
+
+
+Words = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Items = Annotated[list[Words], Field(max_length=50)]
+
+
+class MealDetails(BaseModel):
+    name: Words | None
+    foods: Items
+    ingredients: Items
+    eaten_at: AwareDatetime
+    utc_offset_minutes: UtcOffsetMinutes
+
+
+class Meal(MealDetails):
+    id: UUID
+
+
+MEAL_COLUMNS = ",".join(Meal.model_fields)
+
+
+class Photos:
+    """The caller's folder in storage, asked as the caller, so its policies decide."""
+
+    def __init__(self, request: Request, user: CurrentUser, token: AccessToken) -> None:
+        self.supabase: httpx.AsyncClient = request.app.state.supabase
+        self.folder = f"/storage/v1/object/{BUCKET}/{user.id}"
+        self.headers = {"Authorization": f"Bearer {token}"}
+
+    async def add(self, meal_id: UUID, jpeg: bytes) -> None:
+        """Adding it again keeps the first, so that a save can be repeated."""
+        response = await self._ask("POST", meal_id, content=jpeg)
+        if not response.is_success and storage_status(response) != 409:
+            raise HTTPException(503)
+
+    async def read(self, meal_id: UUID) -> bytes:
+        response = await self._ask("GET", meal_id)
+        if not response.is_success:
+            raise HTTPException(404 if storage_status(response) == 404 else 503)
+        return response.content
+
+    async def _ask(self, method: str, meal_id: UUID, **options: Any) -> httpx.Response:
+        try:
+            return await self.supabase.request(
+                method,
+                f"{self.folder}/{meal_id}.jpg",
+                headers={**self.headers, "Content-Type": "image/jpeg"},
+                **options,
+            )
+        except httpx.RequestError as error:
+            raise HTTPException(503) from error
+
+
+def storage_status(refusal: httpx.Response) -> int:
+    """Storage answers most refusals with 400 and gives the real status in the body."""
+    try:
+        return int(refusal.json()["statusCode"])
+    except (ValueError, KeyError):
+        return refusal.status_code
+
+
+MealPhotos = Annotated[Photos, Depends()]
+
+
+@signed_in.get("/meals")
+async def list_meals(day: date, db: Db) -> list[Meal]:
+    """The meals of one day of the phone's calendar, newest first."""
+    response = await db.ask(
+        "GET",
+        "meals",
+        params={"select": MEAL_COLUMNS, "day": f"eq.{day}", "order": "eaten_at.desc,id.desc"},
+    )
+    return response.json()
+
+
+@signed_in.get("/meals/{meal_id}")
+async def read_meal(meal_id: UUID, db: Db) -> Meal:
+    response = await db.ask("GET", "meals", params={"select": MEAL_COLUMNS, "id": f"eq.{meal_id}"})
+    meals = response.json()
+    if not meals:
+        raise HTTPException(404)
+    return meals[0]
+
+
+@signed_in.put("/meals/{meal_id}", status_code=204)
+async def save_meal(meal_id: UUID, meal: MealDetails, db: Db) -> None:
+    """Adds the meal, or replaces all of it."""
+    await db.ask(
+        "POST",
+        "meals",
+        headers={"Prefer": "resolution=merge-duplicates"},
+        json={"id": str(meal_id), **meal.model_dump(mode="json")},
+    )
+
+
+@signed_in.put("/meals/{meal_id}/photo", status_code=204)
+async def add_photo(meal_id: UUID, request: Request, photos: MealPhotos) -> None:
+    await photos.add(meal_id, await request.body())
+
+
+@signed_in.get("/meals/{meal_id}/photo")
+async def read_photo(meal_id: UUID, photos: MealPhotos) -> Response:
+    return Response(
+        await photos.read(meal_id),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 class GoogleHealthState(BaseModel):
     # None when the operator has not set up Google Health.
     client_id: str | None
@@ -111,9 +310,7 @@ async def google_health_state(db: Db, google: Google) -> GoogleHealthState:
 
 
 @signed_in.post("/google-health", status_code=204)
-async def connect_google_health(
-    consent: Consent, user: CurrentUser, db: Db, google: Google
-) -> None:
+async def connect_google_health(consent: Consent, db: Db, google: Google) -> None:
     if not google.is_set_up:
         raise HTTPException(503)
     tokens = await google.exchange_code(consent.code, consent.redirect_uri)
@@ -124,27 +321,21 @@ async def connect_google_health(
         json={"refresh_token": tokens.refresh, "refused": False},
     )
     try:
-        await import_sleep(user, tokens, db, google)
+        await import_sleep(tokens, db, google)
     except (httpx.HTTPError, HTTPException) as error:
         # The user is connected all the same, and the hourly refresh tries again.
         logger.warning("The first sleep import failed: %r", error)
 
 
-async def import_sleep(user: User, tokens: Tokens, db: Database, google: GoogleHealth) -> None:
+async def import_sleep(tokens: Tokens, db: Database, google: GoogleHealth) -> None:
     start = (await db.ask("POST", "rpc/sleep_import_start", json={})).json()
     if start is None:
         return
     try:
         points = await google.sleep_since(tokens.access, date.fromisoformat(start))
     except AccessRefused:
-        await db.ask(
-            "PATCH",
-            "google_health",
-            params={"user_id": f"eq.{user.id}"},
-            json={"refused": True},
-        )
-    else:
-        await db.ask("POST", "rpc/record_sleep", json={"data_points": points})
+        points = None
+    await db.ask("POST", "rpc/record_sleep", json={"token": tokens.refresh, "data_points": points})
 
 
 @signed_in.delete("/google-health", status_code=204)
@@ -159,8 +350,14 @@ async def disconnect_google_health(user: CurrentUser, db: Db, google: Google) ->
         await google.revoke(connection["refresh_token"])
 
 
+class Night(BaseModel):
+    started_at: AwareDatetime
+    ended_at: AwareDatetime
+    minutes_asleep: int
+
+
 @signed_in.get("/sleep")
-async def list_nights(day: date, db: Db) -> list[dict[str, Any]]:
+async def list_nights(day: date, db: Db) -> list[Night]:
     """The night that ended on a day of the phone's calendar. None is unknown."""
     response = await db.ask(
         "GET",
@@ -192,6 +389,9 @@ def create_app(
 ) -> FastAPI:
     supabase_url = os.environ["SUPABASE_URL"]
     publishable_key = os.environ["SUPABASE_PUBLISHABLE_KEY"]
+    allowed_emails = os.environ["ALLOWED_EMAILS"].lower().split()
+    if not allowed_emails:
+        raise ValueError("ALLOWED_EMAILS is empty, so nobody could use the app")
     version_file = HERE / "VERSION"
     version = version_file.read_text().strip() if version_file.exists() else "dev"
 
@@ -204,6 +404,7 @@ def create_app(
             httpx.AsyncClient(timeout=30, transport=transport) as google,
         ):
             app.state.supabase = supabase
+            app.state.allowed_emails = allowed_emails
             app.state.google_health = GoogleHealth(
                 google,
                 os.environ.get("GOOGLE_HEALTH_CLIENT_ID"),

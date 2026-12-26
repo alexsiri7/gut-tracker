@@ -34,7 +34,16 @@ test is reported as passed while the scenario fails. Once the scenario works, th
 
 `web/backend/` (FastAPI) serves the API and the built `web/frontend/` (React, Vite) from one
 Railway service. Supabase holds sign-in, the database and the photos; `supabase/migrations/`
-defines them.
+defines them. The hosted Supabase projects are shared with other apps, so:
+
+- Every table, function and other object goes in the schema `gut_tracker`. What cannot, such as a
+  bucket, a storage policy, a scheduled job or a Vault secret, has `gut-tracker` in its name. Never
+  change anything outside, `public` included.
+- Accounts are shared too. The backend lets in only the addresses in `ALLOWED_EMAILS`, separated by
+  spaces; `@example.com` stands for a whole domain. Never delete an account to delete its data:
+  that would delete the user's data in the other apps.
+- `supabase/migrate.sh` applies migrations and keeps its own list of them. Do not use
+  `supabase db push` or `supabase config push` on the hosted projects.
 
 ### Data rules
 
@@ -44,16 +53,18 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - Every table needs row-level security, a policy on its owner, and an explicit grant to
   `authenticated`. New tables are closed to the API until a migration grants them.
 - Views run as their creator and skip row-level security unless made with `security_invoker`, and
-  functions in `public` are callable by anyone until revoked.
-- Photos live in the private `photos` bucket at `<user id>/<file name>`. Fetch them with the user's
-  session. Never make public or signed URLs: they work for anyone who has the link.
+  functions are callable by any signed-in user, of the other apps too, until revoked from `public`.
+- Photos live in the private `gut-tracker-photos` bucket at `<user id>/<file name>`. Fetch them with
+  the user's session. Never make public or signed URLs: they work for anyone who has the link.
+- A meal's photo is `<user id>/<meal id>.jpg`. The phone shrinks and re-encodes it before the upload,
+  which also removes the location stored in it.
 - The backend passes the user's own token on to Supabase. It never holds a service-role key.
 - Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`.
 - An entry stores its time and the phone's UTC offset then. Its day is derived from both, as in
   `drinks`. Go by that day, never by the server's date.
 - The table of a new kind of log entry goes into `sleep_import_start`: sleep is imported from the
   first entry of any kind.
-- Only Postgres acts without a user: `pg_cron` runs `private.refresh_sleep` every hour, which asks
+- Only Postgres acts without a user: `pg_cron` runs `gut_tracker.refresh_sleep` every hour, which asks
   Google for the sleep of everyone connected. Failures are warnings in the Postgres log.
 - Releases migrate before they deploy, so a migration must work with the version still running.
 
@@ -67,7 +78,7 @@ set -a; eval "$(npx supabase@3.8.0 status --env --output-format text)"; set +a
 
 cd web/backend
 uv run ruff check . && uv run ruff format --check . && uv run pytest
-SUPABASE_URL=$API_URL SUPABASE_PUBLISHABLE_KEY=$PUBLISHABLE_KEY \
+SUPABASE_URL=$API_URL SUPABASE_PUBLISHABLE_KEY=$PUBLISHABLE_KEY ALLOWED_EMAILS=@example.com \
   uv run uvicorn main:create_app --factory --reload
 
 cd web/frontend   # in another terminal
@@ -83,8 +94,9 @@ backend has `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET`. Stop th
 ### Acceptance tests
 
 `web/acceptance/` has one test per scenario of `chat-access`, `drink-logging`, `food-logging`,
-`privacy` and `sleep` in `openspec/specs/`, and one for "Short nights" (`suspects`). They use the built app from outside: in a browser as the phone, and over MCP as an
-assistant. A proxy (`stand_ins.py`) answers the backend's outgoing HTTPS in place of Google and the
+`gut-check`, `privacy`, `sleep` and `weekly-measures` in `openspec/specs/`, and one for "Short
+nights" (`suspects`). They use the built app from outside: in a browser as the phone, and over MCP as
+an assistant. A proxy (`stand_ins.py`) answers the backend's outgoing HTTPS in place of Google and the
 recognition service, so nothing real is called.
 
 With the local stack running and its variables set, as above:
@@ -123,22 +135,22 @@ without releasing anything.
 
 One-time setup:
 
-1. Create two Supabase projects, staging and production. In each, enable Google and disable email
-   sign-in, and set the Site URL and the allowed redirect to that environment's app address.
-2. Create a Google OAuth web client with both `https://<project ref>.supabase.co/auth/v1/callback`
-   addresses, and give its ID and secret to both Supabase projects.
+1. In each of the two shared Supabase projects, staging and production, add `gut_tracker` to the
+   exposed schemas of the Data API, and that environment's app address to the allowed redirects.
+   Leave the Site URL and the other apps' settings as they are.
+2. Google sign-in must be enabled in both projects. Where it is not, give the project a Google OAuth
+   web client that has its `https://<project ref>.supabase.co/auth/v1/callback` address.
 3. Create one Railway project with a `web` service and `staging` and `production` environments, and
    turn off deploy on push.
 4. Create the Doppler project `gut-tracker` with configs `stg` and `prd`, separate from
    `shared`/`stg_gut_tracker`. Each holds `RAILWAY_TOKEN` (a project token for that environment),
-   `SUPABASE_DB_URL` (session pooler, port 5432), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
-   `APP_URL`; keep the Google client secret of step 2 there too. Copy `SUPABASE_URL` and
-   `SUPABASE_PUBLISHABLE_KEY` to the Railway environment. Store a service token for each config as
-   the GitHub secrets `DOPPLER_TOKEN_WEB_STG` and `DOPPLER_TOKEN_WEB_PRD`.
+   `SUPABASE_DB_URL` (session pooler, port 5432), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
+   `ALLOWED_EMAILS` and `APP_URL`. Copy `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
+   `ALLOWED_EMAILS` to the Railway environment. Store a service token for each config as the GitHub
+   secrets `DOPPLER_TOKEN_WEB_STG` and `DOPPLER_TOKEN_WEB_PRD`.
 5. Run the workflow by hand and confirm that both smoke tests pass.
 6. Install the app from Chrome on the phone, sign in, see both tabs, and sign out.
-7. Turn off new sign-ups in the production Supabase project.
-8. For sleep, do this once for staging and once for production:
+7. For sleep, do this once for staging and once for production:
    1. Create a Google Cloud project for nothing else, since disconnecting ends all access a user gave
       to the project. Enable the Google Health API. Set the consent screen to External, add only the
       scope `https://www.googleapis.com/auth/googlehealth.sleep.readonly`, and publish it to "In
@@ -146,7 +158,8 @@ One-time setup:
    2. Create an OAuth client of type Web with the redirect `<APP_URL>/settings`. Keep its ID and
       secret in Doppler as `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET`, and copy both
       to the Railway environment.
-   3. In the Supabase SQL editor, run `select vault.create_secret('<ID>', 'google_health_client_id')`
-      and `select vault.create_secret('<secret>', 'google_health_client_secret')`. The hourly refresh
-      does nothing without them.
+   3. In the Supabase SQL editor, run
+      `select vault.create_secret('<ID>', 'gut-tracker-google-health-client-id')` and
+      `select vault.create_secret('<secret>', 'gut-tracker-google-health-client-secret')`. The hourly
+      refresh does nothing without them.
    4. On the phone, connect Google Health in Settings.

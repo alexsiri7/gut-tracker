@@ -65,6 +65,7 @@ class GoogleHealth:
         while True:
             response = await self.client.get(SLEEP, params=query, headers=headers)
             if response.status_code in (401, 403):
+                logger.warning("Google refused access to sleep: %s", response.text[:500])
                 raise AccessRefused
             page = response.raise_for_status().json()
             points += page.get("dataPoints", [])

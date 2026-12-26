@@ -21,7 +21,6 @@ WEIGHT = "83.7"
 IMAGE_STARTS = re.compile(rb"\xff\xd8\xff|\x89PNG\r\n|RIFF....WEBP", re.DOTALL)
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#7")
 def test_signed_out_visitor(phone, browser: Browser, photo):
     phone.log_meal(photo, MEAL)
     addresses = requests_for_health_data(phone)
@@ -101,6 +100,7 @@ def test_disconnected(phone, google, refresh_sleep):
 
     phone.disconnect_google_health()
 
+    assert google.revoked == [google.refresh_token]
     google.nights = [Night(at("23:30", days_ago=1), at("06:50"), timedelta(hours=7))]
     assert not asks_for_sleep(google, refresh_sleep)
     phone.open_today()

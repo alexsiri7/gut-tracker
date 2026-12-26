@@ -84,6 +84,7 @@ class Night:
 # https://developers.google.com/health/data-types/sleep: sleep is filtered by its end only.
 # It gives at most this many sessions at once.
 PAGE = 25
+CLIENT_ID, CLIENT_SECRET = "id", "secret"
 NOT_FOUND = {"error": {"code": 404, "status": "NOT_FOUND"}}
 BOUND = re.compile(r'sleep\.interval\.(civil_)?end_time\s*(>=|<)\s*"([^"]+)"')
 
@@ -94,7 +95,11 @@ class Google:
 
     nights: list[Night] = field(default_factory=list)
     refuses_access: bool = False
+    # What it answers while something is wrong on its side, or with what the app may read.
+    token_status: int = 200
+    sleep_status: int = 200
     sleep_requests: int = 0
+    revoked: list[str] = field(default_factory=list)
     # Users of other tests stay connected, with tokens this one does not know. For them Google is
     # unavailable for now: refusing them would end the connection of a test that still runs.
     access_token: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -103,11 +108,16 @@ class Google:
     def answer(self, request: Request) -> Reply:
         url = urlsplit(request.url)
         if (url.hostname, url.path) == ("oauth2.googleapis.com", "/revoke"):
+            self.revoked += parse_qs(request.body.decode())["token"]
             return Reply(200, {})
         if (url.hostname, url.path) == ("oauth2.googleapis.com", "/token"):
-            sent = parse_qs(request.body.decode()).get("refresh_token", [self.refresh_token])
-            if sent != [self.refresh_token]:
+            sent = parse_qs(request.body.decode())
+            if sent.get("refresh_token", [self.refresh_token]) != [self.refresh_token]:
                 return Reply(503, {"error": "temporarily_unavailable"})
+            if self.token_status != 200:
+                return Reply(self.token_status, {"error": "temporarily_unavailable"})
+            if (sent["client_id"], sent["client_secret"]) != ([CLIENT_ID], [CLIENT_SECRET]):
+                return Reply(401, {"error": "invalid_client"})
             if self.refuses_access:
                 return Reply(400, {"error": "invalid_grant"})
             tokens = {"access_token": self.access_token, "refresh_token": self.refresh_token}
@@ -117,8 +127,9 @@ class Google:
             if request.headers.get("authorization") != f"Bearer {self.access_token}":
                 return Reply(503, {"error": {"code": 503, "status": "UNAVAILABLE"}})
             self.sleep_requests += 1
-            if self.refuses_access:
-                return Reply(401, {"error": {"code": 401, "status": "UNAUTHENTICATED"}})
+            status = 401 if self.refuses_access else self.sleep_status
+            if status != 200:
+                return Reply(status, {"error": {"code": status}})
             return self._sleep(**{name: values[0] for name, values in parse_qs(url.query).items()})
         return Reply(404, NOT_FOUND)
 

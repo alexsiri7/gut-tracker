@@ -31,7 +31,7 @@ def test_first_connection(phone, google):
     phone.add_coffee()
     google.nights = [
         Night(at("23:10", ago + 1), at("06:55", ago), timedelta(hours=7, minutes=ago))
-        for ago in range(40)
+        for ago in range(43)
     ]
 
     phone.at(at("12:00"))
@@ -40,6 +40,24 @@ def test_first_connection(phone, google):
     for days_ago in (39, 20, 0):
         phone.at(at("12:00", days_ago))
         phone.expect_sleep(timedelta(hours=7, minutes=days_ago))
+    # The night before the first day with an entry.
+    phone.at(at("12:00", days_ago=41))
+    phone.expect_sleep(None)
+
+
+def test_night_that_reaches_google_late(phone, google, refresh_sleep):
+    phone.at(at("09:00", days_ago=20))
+    phone.add_coffee()
+    phone.at(at("12:00"))
+    google.nights = [Night(at("23:10", days_ago=1), at("06:55"), timedelta(hours=7))]
+    phone.connect_google_health()
+
+    late = Night(at("23:10", days_ago=11), at("06:55", days_ago=10), timedelta(hours=6))
+    google.nights.append(late)
+    refresh_sleep()
+
+    phone.at(at("12:00", days_ago=10))
+    phone.expect_sleep(late.asleep)
 
 
 def test_consent_shown(phone):
@@ -49,7 +67,6 @@ def test_consent_shown(phone):
     assert health == ["https://www.googleapis.com/auth/googlehealth.sleep.readonly"]
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#5 to #7")
 def test_connection_expired(phone, google, refresh_sleep, photo):
     phone.at(at("09:00", days_ago=1))
     phone.add_coffee()
@@ -65,6 +82,36 @@ def test_connection_expired(phone, google, refresh_sleep, photo):
     phone.rate_symptoms(bloating=1)
     phone.record_measures(weight="83.7", waist="94")
     phone.log_meal(photo, "Lentil soup")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_sleep_refused(phone, google, refresh_sleep, status):
+    """Google still renews the access, but no longer lets it read sleep."""
+    phone.add_coffee()
+    phone.connect_google_health()
+    google.sleep_status = status
+    refresh_sleep()
+
+    phone.open_today()
+    expect(phone.reconnect_google_health).to_be_visible()
+
+
+def test_google_unavailable(phone, google, refresh_sleep):
+    phone.add_coffee()
+    phone.connect_google_health()
+    google.nights = [Night(at("23:10", days_ago=1), at("06:55"), timedelta(hours=7))]
+    for broken in ("token_status", "sleep_status"):
+        setattr(google, broken, 503)
+        refresh_sleep()
+        setattr(google, broken, 200)
+        phone.open_today()
+        phone.expect_sleep(None)
+        expect(phone.reconnect_google_health).to_be_hidden()
+
+    refresh_sleep()
+
+    phone.open_today()
+    phone.expect_sleep(timedelta(hours=7))
 
 
 def test_reconnect(phone, google, refresh_sleep):

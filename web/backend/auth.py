@@ -37,7 +37,18 @@ async def current_user(request: Request, token: AccessToken) -> User:
     if response.status_code != 200:
         raise HTTPException(503)
     user = response.json()
+    if not is_allowed(user["email"], request.app.state.allowed_emails):
+        raise HTTPException(403)
     return User(id=user["id"], email=user["email"])
+
+
+def is_allowed(email: str, allowed: list[str]) -> bool:
+    """Accounts are shared with other apps, so having one is not enough.
+
+    An entry is an address, or a whole domain such as @example.com.
+    """
+    email = email.lower()
+    return any(email == entry or (entry[0] == "@" and email.endswith(entry)) for entry in allowed)
 
 
 CurrentUser = Annotated[User, Depends(current_user)]

@@ -1,21 +1,43 @@
-import { useCallback, useRef, useState } from 'react'
+import { type ChangeEvent, useCallback, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router'
 import type { Send } from './App'
-import { clockText, localDay } from './days'
+import { clockText, dayText, localDay } from './days'
 import { getList } from './getList'
+import { gutCheckLines, type SavedGutCheck } from './GutCheck'
+import { type Meal, MealPhoto, type SavedElsewhere } from './Meal'
 import { Sleep } from './Sleep'
 import { useLoadWhenShown } from './useLoadWhenShown'
+import { GpSuggestion } from './WeeklyCheckIn'
+import { type CheckIn, checkInText, dayOfMarkedLoss, isDue } from './weeklyMeasures'
 
 type Kind = 'coffee' | 'water'
 type Drink = { id: string; kind: Kind; had_at: string }
-/** The drinks of one day, newest first. */
-type Log = { day: string; drinks: Drink[] }
+/**
+ * What was logged on one day, and the check-ins of every week, each kind newest first. A kind that
+ * never loaded is undefined.
+ */
+type Log = {
+  day: string
+  drinks?: Drink[]
+  gutChecks?: SavedGutCheck[]
+  checkIns?: CheckIn[]
+  meals?: Meal[]
+}
 
 const NAMES: Record<Kind, string> = { coffee: 'Coffee', water: 'Water' }
 const GLASS_LITRES = 0.25
 
-export function Today({ send }: { send: Send }) {
+/** savesAway changes when an entry was saved elsewhere while this was on the screen. */
+export function Today(props: {
+  send: Send
+  savesAway: number
+  onPhoto: (photo: File) => void
+}) {
+  const { send, savesAway, onPhoto } = props
+  const navigate = useNavigate()
+  const savedElsewhere: SavedElsewhere | null = useLocation().state
   const [log, setLog] = useState<Log>()
-  const [loadFailed, setLoadFailed] = useState(false)
+  const [failed, setFailed] = useState({ drinks: false, any: false })
   const [changing, setChanging] = useState(false)
   const [unconfirmed, setUnconfirmed] = useState(false)
   const latestLoad = useRef(0)
@@ -23,13 +45,26 @@ export function Today({ send }: { send: Send }) {
   const load = useCallback(async () => {
     const thisLoad = ++latestLoad.current
     const day = localDay(new Date())
-    const drinks = await getList<Drink>(send, `/api/drinks?day=${day}`)
+    const [drinks, gutChecks, checkIns, meals] = await Promise.all([
+      getList<Drink>(send, `/api/drinks?day=${day}`),
+      getList<SavedGutCheck>(send, `/api/gut-checks?day=${day}`),
+      getList<CheckIn>(send, '/api/weekly-measures'),
+      getList<Meal>(send, `/api/meals?day=${day}`),
+    ])
     if (thisLoad !== latestLoad.current) return
-    setLoadFailed(!drinks)
-    if (drinks) setLog({ day, drinks })
-    else setLog((shown) => (shown?.day === day ? shown : undefined))
+    setFailed({ drinks: !drinks, any: !drinks || !gutChecks || !checkIns || !meals })
+    setLog((shown) => {
+      const kept = shown?.day === day ? shown : undefined
+      return {
+        day,
+        drinks: drinks ?? kept?.drinks,
+        gutChecks: gutChecks ?? kept?.gutChecks,
+        checkIns: checkIns ?? kept?.checkIns,
+        meals: meals ?? kept?.meals,
+      }
+    })
   }, [send])
-  useLoadWhenShown(load)
+  useLoadWhenShown(load, savesAway)
 
   async function change(path: string, init: RequestInit) {
     setChanging(true)
@@ -56,19 +91,44 @@ export function Today({ send }: { send: Send }) {
   function undo(kind: Kind) {
     // Left open past midnight, the screen still shows drinks of a day that is over.
     if (log?.day !== localDay(new Date())) return void load()
-    const newest = log.drinks.find((drink) => drink.kind === kind)
+    const newest = log.drinks?.find((drink) => drink.kind === kind)
     if (newest) void change(`/api/drinks/${newest.id}`, { method: 'DELETE' })
   }
 
-  const count = (kind: Kind) => log?.drinks.filter((drink) => drink.kind === kind).length
+  const count = (kind: Kind) => log?.drinks?.filter((drink) => drink.kind === kind).length
   const coffees = count('coffee')
   const glasses = count('water')
   // After a failed load the log may lack the last change, so undo could remove the wrong drink.
-  const disabled = !log || loadFailed || changing
+  const disabled = !log?.drinks || failed.drinks || changing
+  const entries = log && newestFirst(log)
+  const checkInDue = log?.checkIns && isDue(log.checkIns, log.day)
+
+  function pick(event: ChangeEvent<HTMLInputElement>) {
+    const photo = event.target.files?.[0]
+    if (!photo) return
+    onPhoto(photo)
+    void navigate('/meals/new')
+  }
 
   return (
     <>
       <h1>Today</h1>
+      <div className="pickers">
+        <label className="button">
+          Take photo
+          <input type="file" accept="image/*" capture="environment" onChange={pick} />
+        </label>
+        <label className="button">
+          Choose photo
+          <input type="file" accept="image/*" onChange={pick} />
+        </label>
+      </div>
+      {savedElsewhere && (
+        <p role="status">
+          Saved in the log of {dayText(savedElsewhere.day, { dateStyle: 'full' })}.{' '}
+          <Link to={`/meals/${savedElsewhere.id}`}>Edit</Link>
+        </p>
+      )}
       <div className="counters">
         <section className="counter">
           <h2>Coffee</h2>
@@ -93,25 +153,76 @@ export function Today({ send }: { send: Send }) {
           </button>
         </section>
       </div>
+      <div className="links">
+        <Link className="button" to="/gut-check">
+          Gut check
+        </Link>
+        <Link className={checkInDue ? 'button due' : 'button'} to="/weekly-check-in">
+          {checkInDue ? 'Weekly check-in due' : 'Weekly check-in'}
+        </Link>
+      </div>
+      {log?.checkIns && dayOfMarkedLoss(log.checkIns) === log.day && <GpSuggestion />}
       {unconfirmed && (
         <p role="alert">The server did not confirm that. Check the log, then try again.</p>
       )}
-      {loadFailed && (
+      {failed.any && (
         <>
-          <p>Today's log could not be loaded.</p>
+          <p>Not all of today's log could be loaded.</p>
           <button type="button" onClick={load}>
             Try again
           </button>
         </>
       )}
       <Sleep send={send} />
-      {log?.drinks.length === 0 && <p>Nothing logged yet.</p>}
-      {log?.drinks.map((drink) => (
-        <article key={drink.id} className="entry">
-          <span>{NAMES[drink.kind]}</span>
-          <time dateTime={drink.had_at}>{clockText(drink.had_at)}</time>
+      {entries?.length === 0 && !failed.any && <p>Nothing logged yet.</p>}
+      {entries?.map(({ id, time, lines, meal }) => (
+        <article key={id} className="entry">
+          {meal && <MealPhoto send={send} meal={meal} />}
+          <div className="what">
+            {meal && <strong>{meal.name ?? 'Meal'}</strong>}
+            {lines.map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+          </div>
+          <time dateTime={time}>{clockText(time)}</time>
+          {meal && (
+            <button
+              type="button"
+              aria-label={`Edit ${meal.name ?? 'Meal'}`}
+              onClick={() => navigate(`/meals/${meal.id}`)}
+            >
+              Edit
+            </button>
+          )}
         </article>
       ))}
     </>
   )
+}
+
+type Entry = { id: string; time: string; lines: string[]; meal?: Meal }
+
+function newestFirst({ day, drinks = [], gutChecks = [], checkIns = [], meals = [] }: Log) {
+  const entries: Entry[] = [
+    ...drinks.map((drink) => ({ id: drink.id, time: drink.had_at, lines: [NAMES[drink.kind]] })),
+    ...gutChecks.map((check) => ({
+      id: check.id,
+      time: check.checked_at,
+      lines: gutCheckLines(check),
+    })),
+    ...checkIns
+      .filter((checkIn) => checkIn.day === day)
+      .map((checkIn) => ({
+        id: checkIn.week,
+        time: checkIn.measured_at,
+        lines: [checkInText(checkIn)],
+      })),
+    ...meals.map((meal) => ({
+      id: meal.id,
+      time: meal.eaten_at,
+      lines: [meal.foods.join(', '), meal.ingredients.join(', ')].filter(Boolean),
+      meal,
+    })),
+  ]
+  return entries.sort((a, b) => Date.parse(b.time) - Date.parse(a.time))
 }

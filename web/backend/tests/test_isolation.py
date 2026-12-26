@@ -5,6 +5,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -481,6 +482,19 @@ def test_an_answer_about_access_that_is_gone_changes_nothing(supabase, app, conn
     assert record_sleep(supabase, connected, sleep(*NIGHT)) == []
 
 
+def import_start(supabase: httpx.Client, person: Person) -> str | None:
+    response = supabase.post("/rest/v1/rpc/sleep_import_start", json={}, headers=person.headers)
+    return response.raise_for_status().json()
+
+
+def test_a_later_import_does_not_reach_before_the_first_entry_either(supabase, connected):
+    now = datetime.now(UTC)
+    row = {"kind": "coffee", "had_at": now.isoformat(), "utc_offset_minutes": 0}
+    supabase.post("/rest/v1/drinks", json=row, headers=connected.headers).raise_for_status()
+    record_sleep(supabase, connected, sleep(*NIGHT))
+    assert import_start(supabase, connected) == str(now.date())
+
+
 @pytest.mark.parametrize(
     ("table", "entry", "time"),
     [
@@ -493,16 +507,10 @@ def test_an_answer_about_access_that_is_gone_changes_nothing(supabase, app, conn
 def test_sleep_is_imported_from_the_first_entry_of_any_kind(
     supabase, connected, table, entry, time
 ):
-    def start() -> str | None:
-        response = supabase.post(
-            "/rest/v1/rpc/sleep_import_start", json={}, headers=connected.headers
-        )
-        return response.raise_for_status().json()
-
-    assert start() is None
+    assert import_start(supabase, connected) is None
     row = {**entry, time: "2026-01-02T08:00:00Z", "utc_offset_minutes": 0}
     supabase.post(f"/rest/v1/{table}", json=row, headers=connected.headers).raise_for_status()
-    assert start() == "2026-01-02"
+    assert import_start(supabase, connected) == "2026-01-02"
 
 
 def test_api_refuses_a_session_that_signed_out(supabase, app):

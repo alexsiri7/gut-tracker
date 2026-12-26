@@ -48,9 +48,8 @@ jobs:
         env:
           SUPABASE_DB_URL: ${{ steps.doppler.outputs.SUPABASE_DB_URL }}
         run: |
-          # An empty URL would select a linked project instead.
           [ -n "$SUPABASE_DB_URL" ] || { echo "::error::SUPABASE_DB_URL is missing from Doppler."; exit 1; }
-          npx --yes supabase@3.8.0 db push --remote="$SUPABASE_DB_URL" --yes
+          supabase/migrate.sh "$SUPABASE_DB_URL"
       - name: Deploy to Railway
         env:
           RAILWAY_TOKEN: ${{ steps.doppler.outputs.RAILWAY_TOKEN }}

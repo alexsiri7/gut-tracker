@@ -111,6 +111,15 @@ test('a session the server refuses returns to sign-in', async () => {
   await screen.findByRole('button', { name: 'Sign in with Google' })
 })
 
+test('an account without access is told so and can sign out', async () => {
+  serverAnswers(async () => new Response('{}', { status: 403 }))
+  open('/', SESSION)
+  expect((await screen.findByRole('alert')).textContent).toContain('a@example.com has no access')
+  expect(screen.queryByRole('navigation')).toBeNull()
+  screen.getByRole('button', { name: 'Use another account' }).click()
+  await screen.findByRole('button', { name: 'Sign in with Google' })
+})
+
 test.each([
   ['an outage', async () => new Response('{}', { status: 503 })],
   ['no network', () => Promise.reject(new TypeError('offline'))],

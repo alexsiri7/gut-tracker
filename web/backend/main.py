@@ -17,6 +17,8 @@ from starlette.types import Scope
 from auth import AccessToken, CurrentUser, User, current_user
 
 HERE = Path(__file__).parent
+# The Supabase projects are shared with other apps. This one's tables are here.
+SCHEMA = "gut_tracker"
 
 # Every route that returns a user's data belongs on this router.
 signed_in = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
@@ -41,7 +43,11 @@ class Database:
 
     def __init__(self, request: Request, token: AccessToken) -> None:
         self.supabase: httpx.AsyncClient = request.app.state.supabase
-        self.headers = {"Authorization": f"Bearer {token}"}
+        self.headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept-Profile": SCHEMA,
+            "Content-Profile": SCHEMA,
+        }
 
     async def ask(self, method: str, table: str, **options: Any) -> httpx.Response:
         try:
@@ -149,6 +155,9 @@ def create_app(
 ) -> FastAPI:
     supabase_url = os.environ["SUPABASE_URL"]
     publishable_key = os.environ["SUPABASE_PUBLISHABLE_KEY"]
+    allowed_emails = os.environ["ALLOWED_EMAILS"].lower().split()
+    if not allowed_emails:
+        raise ValueError("ALLOWED_EMAILS is empty, so nobody could use the app")
     version_file = HERE / "VERSION"
     version = version_file.read_text().strip() if version_file.exists() else "dev"
 
@@ -158,6 +167,7 @@ def create_app(
             base_url=supabase_url, headers={"apikey": publishable_key}, transport=transport
         ) as client:
             app.state.supabase = client
+            app.state.allowed_emails = allowed_emails
             yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

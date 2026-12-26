@@ -35,7 +35,11 @@ function SignIn(props: { auth: Auth; error?: string; onError: (message?: string)
   async function signIn() {
     const { error } = await props.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: `${window.location.origin}/` },
+      options: {
+        redirectTo: `${window.location.origin}/`,
+        // Otherwise Google signs the same account in again after the app refused it.
+        queryParams: { prompt: 'select_account' },
+      },
     })
     props.onError(error?.message)
   }
@@ -54,6 +58,7 @@ function SignIn(props: { auth: Auth; error?: string; onError: (message?: string)
 
 function Shell({ auth, session }: { auth: Auth; session: Session }) {
   const [unreachable, setUnreachable] = useState(false)
+  const [refused, setRefused] = useState(false)
 
   const send = useCallback<Send>(
     async (path, init) => {
@@ -78,11 +83,23 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
   useEffect(() => {
     async function check() {
       const response = await send('/api/me')
-      if (!response?.ok && response?.status !== 401) setUnreachable(true)
+      if (response?.status === 403) setRefused(true)
+      else if (!response?.ok && response?.status !== 401) setUnreachable(true)
     }
     void check()
   }, [send])
 
+  if (refused) {
+    return (
+      <main className="welcome">
+        <h1>gut-tracker</h1>
+        <p role="alert">{session.user.email} has no access to this app.</p>
+        <button type="button" onClick={() => auth.signOut({ scope: 'local' })}>
+          Use another account
+        </button>
+      </main>
+    )
+  }
   return (
     <BrowserRouter>
       <header>

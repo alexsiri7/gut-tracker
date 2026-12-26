@@ -499,6 +499,7 @@ test('a corrected meal the server refuses after the user left says so', async ()
   const refused = new Promise<void>((resolve) => (refuse = resolve))
   serverAnswers(async (path, init) => {
     if (init.method === 'PUT') return refused.then(() => new Response('', { status: 503 }))
+    if (path === '/api/meals/m1/photo') return new Response('', { status: 404 })
     return new Response(path === '/api/meals/m1' ? JSON.stringify(MEAL) : '[]')
   })
   open('/meals/m1', SESSION)
@@ -524,7 +525,11 @@ test('when only meals fail to load, the log says so and drinks still count', asy
 
 test('a meal lists at most 50 foods, as the server allows', async () => {
   const foods = Array.from({ length: 49 }, (_, index) => `Food ${index}`)
-  serverAnswers(async () => new Response(JSON.stringify({ ...MEAL, foods })))
+  serverAnswers(async (path) =>
+    path === '/api/meals/m1/photo'
+      ? new Response('', { status: 404 })
+      : new Response(JSON.stringify({ ...MEAL, foods })),
+  )
   open('/meals/m1', SESSION)
   const food = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Add food' })
   expect(food.disabled).toBe(false)

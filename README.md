@@ -58,8 +58,11 @@ address. Postgres and storage policies enforce that, not the backend, so:
   the user's session. Never make public or signed URLs: they work for anyone who has the link.
 - A meal's photo is `<user id>/<meal id>.jpg`. The phone shrinks and re-encodes it before the upload,
   which also removes the location stored in it.
-- The backend passes the user's own token on to Supabase. It never holds a service-role key.
-- Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`.
+- The backend passes the user's own token, or the assistant's, on to Supabase. It never holds a
+  service-role key.
+- Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`. The one
+  exception is `/mcp`, which takes no session: `McpEndpoint` in `web/backend/assistants.py` lets in
+  only a token of an assistant that was not revoked and whose owner is in `ALLOWED_EMAILS`.
 - An entry stores its time and the phone's UTC offset then. Its day is derived from both, as in
   `drinks`. Go by that day, never by the server's date.
 - The table of a new kind of log entry goes into `sleep_import_start`: sleep is imported from the
@@ -69,8 +72,10 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - Suspects are counted in the view `gut_tracker.suspects`. Whatever reports them reads it with
   `web/backend/suspects.py` and never counts again, so that the counts are the same everywhere.
 - An AI assistant the user approved holds a token that is no Supabase session. It only works as the
-  argument of `read_log` and `read_suspects`, which act as its owner in a read-only transaction.
-  `gut_tracker.assistants` stores its hash. Deleting the row revokes it at once.
+  argument of a few functions: `read_log` and `read_suspects`, which act as its owner in a read-only
+  transaction, and `assistant_owner`, which gives the owner's user id and email address. So whoever
+  has the token can get those too. `gut_tracker.assistants` stores its hash. Deleting the row revokes
+  it at once.
 - Requests without a session (`anon`) can use the schema, for those functions. So revoke every new
   function from `public`: otherwise anyone can call it.
 - Only Postgres acts for a user who is not there. Besides what it does for assistants, `pg_cron` runs

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks a release: web/smoke.sh <app url> <release>, where <release> is the deployed web/backend/VERSION
-# Needs SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY of the same environment.
+# Needs SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY of the same environment. With SIGN_IN=google, Google
+# sign-in must work there too.
 set -euo pipefail
 app=${1%/} release=$2
 
@@ -38,8 +39,9 @@ curl -fsS --max-time 30 "$app/.well-known/oauth-authorization-server" |
   fail "$app/.well-known/oauth-authorization-server does not give $app as the issuer."
 
 curl -fsS --max-time 30 -H "apikey: $SUPABASE_PUBLISHABLE_KEY" "$SUPABASE_URL/auth/v1/settings" |
-  jq -e '.external.google and (.mailer_autoconfirm | not)' >/dev/null ||
-  fail "Supabase must have Google sign-in enabled, and must not accept unconfirmed email addresses."
+  jq -e --arg sign_in "${SIGN_IN-}" \
+    '(.external.google or $sign_in != "google") and (.mailer_autoconfirm | not)' >/dev/null ||
+  fail "Supabase must not accept unconfirmed email addresses, and production needs Google sign-in enabled."
 
 # A schema that the API does not serve answers 406.
 got=$(status -H "apikey: $SUPABASE_PUBLISHABLE_KEY" -H 'Accept-Profile: gut_tracker' "$SUPABASE_URL/rest/v1/drinks")

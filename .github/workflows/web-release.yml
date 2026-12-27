@@ -61,4 +61,5 @@ jobs:
           APP_URL: ${{ steps.doppler.outputs.APP_URL }}
           SUPABASE_URL: ${{ steps.doppler.outputs.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ steps.doppler.outputs.SUPABASE_PUBLISHABLE_KEY }}
+          SIGN_IN: ${{ inputs.environment == 'production' && 'google' || '' }}
         run: web/smoke.sh "$APP_URL" "$RELEASE"

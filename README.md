@@ -172,7 +172,8 @@ One-time setup:
    Staging proves that a release migrates, starts and answers; signing in there needs a Google OAuth
    web client with the address `https://<project ref>.supabase.co/auth/v1/callback`.
 3. Create one Railway project with a `web` service and `staging` and `production` environments, and
-   turn off deploy on push.
+   connect no repository. In both, set the service's Dockerfile path to `web/Dockerfile`, its health
+   check to `/healthz`, its region to Europe, and the variable `PORT` to `8000`, the port of its domain.
 4. In the Doppler project `shared`, create one branch config for staging and one for production,
    separate from `stg_gut_tracker`, which holds the Android key. Each holds `RAILWAY_TOKEN` (a project token for that environment),
    `SUPABASE_DB_URL` (session pooler, port 5432), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,

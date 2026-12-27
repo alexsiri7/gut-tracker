@@ -375,6 +375,23 @@ def test_an_assistant_reads_at_most_a_leap_year_at_once(client_for, last_day, re
         assert read_log(client, "2026-01-01", last_day)["isError"] is refused
 
 
+def test_a_failed_read_leaves_its_cause_but_no_token_in_the_log(client_for, caplog):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/assistant_owner"):
+            return owned_by("a@example.com")
+        token = json.loads(request.content)["token"]
+        proxy_status = {"Proxy-Status": "PostgREST; error=PGRST202"}
+        return httpx.Response(404, json={"message": token}, headers=proxy_status)
+
+    with client_for(supabase) as client:
+        failed = ask_mcp(client, "tools/call", name="read_suspects", arguments={})
+    assert failed.json()["result"]["isError"]
+    causes = [record.getMessage() for record in caplog.records if record.name == "database"]
+    assert len(causes) == 1
+    assert all(part in causes[0] for part in ("404", "read_suspects", "PGRST202"))
+    assert BEARER["Authorization"].split()[1] not in caplog.text
+
+
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])
 def test_pages_get_the_app(client_for, page):
     with client_for(supabase_down) as client:

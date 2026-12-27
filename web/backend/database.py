@@ -1,9 +1,12 @@
+import logging
 from typing import Annotated, Any
 
 import httpx
 from fastapi import Depends, HTTPException, Request
 
 from auth import AccessToken
+
+logger = logging.getLogger(__name__)
 
 # The Supabase projects are shared with other apps. This one's tables are here.
 SCHEMA = "gut_tracker"
@@ -46,9 +49,18 @@ async def ask_supabase(
     try:
         response = await supabase.request(method, f"/rest/v1/{path}", **options)
     except httpx.RequestError as error:
+        logger.warning("Supabase did not answer %s %s: %r", method, path, error)
         raise HTTPException(503) from error
     if response.status_code == 401:
         raise HTTPException(401)
     if not response.is_success:
+        # Not the body or what was sent, which can hold health data or an assistant's token.
+        logger.warning(
+            "Supabase answered %s to %s %s: %s",
+            response.status_code,
+            method,
+            path,
+            response.headers.get("Proxy-Status"),
+        )
         raise HTTPException(503)
     return response

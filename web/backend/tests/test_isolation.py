@@ -696,6 +696,24 @@ def test_an_assistant_reads_the_log_and_suspects_of_its_owner_only(supabase, app
     ]
 
 
+def test_the_log_and_the_suspects_agree_on_which_days_are_rated(supabase, app):
+    person = sign_up(supabase)
+    questions = {1: "pain", 2: "bloating", 3: "urgency", 4: "stool_type"}
+    rate(supabase, person, *({"day": day, question: 1} for day, question in questions.items()))
+    # Eaten on one day only, so it is a suspect only if that day is rated.
+    eat(
+        supabase,
+        person,
+        *({"day": day, "foods": [question]} for day, question in questions.items()),
+    )
+    token = connect(app, person)
+
+    log = answer(call_tool(app, token, "read_log", first_day="2026-03-01", last_day="2026-03-04"))
+    assert [day["symptoms"] for day in log["days"]] == ["rated", "rated", "rated", "unrated"]
+    counted = answer(call_tool(app, token, "read_suspects"))["suspects"]
+    assert {suspect["name"] for suspect in counted} == {"pain", "bloating", "urgency"}
+
+
 def test_an_assistants_token_reaches_nothing_but_the_read_functions(supabase, app, owner):
     bearer = {"Authorization": f"Bearer {connect(app, owner)}"}
     for table in ("meals", "drinks", "gut_checks", "nights", "suspects", "assistants"):

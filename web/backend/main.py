@@ -330,7 +330,7 @@ class LateRecognition:
     async def _dish(self, meal_id: UUID) -> Dish:
         """An empty one if this photo can never be recognised, so that it is not tried forever."""
         try:
-            return await self.recognition.recognise(await self.photos.read(meal_id))
+            return await self.recognition.recognise(await self.photos.read(f"{meal_id}.jpg"))
         except Unusable:
             return Dish()
         except HTTPException as error:

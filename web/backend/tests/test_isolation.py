@@ -712,6 +712,8 @@ def test_coffee_and_water_of_a_meal_count_in_suspects_like_tapped_ones(supabase,
     meal = {"id": str(uuid.uuid4()), "day": 1}
     drinks = {"foods": ["Coffee", "Water"], "unchecked_foods": ["water"]}
     eat(supabase, person, {**meal, **drinks}, {"day": 3, "foods": ["Coffee"] * 3})
+    # Checked and unchecked drinks of a meal both count, so day 1 reaches both limits only with them:
+    # 2 tapped coffees + 1, and 4 tapped glasses + 1 + 1.
     assert suspects(app, person) == {
         "3 or more coffees": (1, 2, 0, 0, True),
         "1.5 L or more of water": (1, 1, 0, 1, True),

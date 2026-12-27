@@ -150,6 +150,40 @@ test('an assistant that could not be revoked stays listed and says so', async ()
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('a deletion the server does not confirm says so and can be repeated', async () => {
+  // jsdom has no modal dialogs.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false
+  }
+  let works = false
+  const fetch = serverAnswers(async (path, init) => {
+    if (init.method === 'DELETE') return new Response(null, { status: works ? 204 : 503 })
+    return new Response(path === '/api/assistants' ? '[]' : '{}')
+  })
+  const deletions = () => fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')
+  async function confirmDeletion() {
+    ;(await button('Delete everything')).click()
+    const dialog = within(await screen.findByRole('dialog'))
+    dialog.getByRole('button', { name: 'Delete everything' }).click()
+  }
+  open('/settings', SESSION)
+  ;(await button('Delete everything')).click()
+  within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }).click()
+  expect(deletions()).toEqual([])
+
+  await confirmDeletion()
+  expect((await screen.findByRole('alert')).textContent).toContain('did not confirm')
+  expect(screen.queryByText('Everything was deleted.')).toBeNull()
+
+  works = true
+  await confirmDeletion()
+  await screen.findByText('Everything was deleted.')
+  expect(deletions().map(([path]) => path)).toEqual(['/api/everything', '/api/everything'])
+})
+
 test('signed in, both tabs show', async () => {
   const fetch = serverWithDrinks(() => new Response('[]'))
   open('/', SESSION)

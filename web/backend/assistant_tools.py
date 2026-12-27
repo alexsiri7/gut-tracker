@@ -146,15 +146,20 @@ async def read_log(first_day: date, last_day: date, context: Context) -> Log:
     if not 1 <= count <= MOST_DAYS:
         raise ToolError(f"Ask for 1 to {MOST_DAYS} days at a time, with first_day first.")
     span = {"first_day": first_day.isoformat(), "last_day": last_day.isoformat()}
-    log = await ask(context, "read_log", arguments=span)
+    return as_log(await ask(context, "read_log", arguments=span), first_day, last_day)
+
+
+def as_log(rows: dict[str, list[dict[str, Any]]], first_day: date, last_day: date) -> Log:
+    """What gut_tracker.log_of_days gives, as assistants and the export for chat tell it."""
     entries: list[Entry] = [
-        *map(meal, log["meals"]),
-        *(Drink(kind=row["kind"], at=local(row, "had_at")) for row in log["drinks"]),
-        *(GutCheck(at=local(row, "checked_at"), **row) for row in log["gut_checks"]),
-        *(WeeklyMeasures(at=local(row, "measured_at"), **row) for row in log["weekly_measures"]),
+        *map(meal, rows["meals"]),
+        *(Drink(kind=row["kind"], at=local(row, "had_at")) for row in rows["drinks"]),
+        *(GutCheck(at=local(row, "checked_at"), **row) for row in rows["gut_checks"]),
+        *(WeeklyMeasures(at=local(row, "measured_at"), **row) for row in rows["weekly_measures"]),
     ]
-    rated = {row["day"] for row in log["gut_checks"] if has_symptom(row)}
-    nights = {row["day"]: night(row) for row in log["nights"]}
+    rated = {row["day"] for row in rows["gut_checks"] if has_symptom(row)}
+    nights = {row["day"]: night(row) for row in rows["nights"]}
+    count = (last_day - first_day).days + 1
     days = [first_day + timedelta(days=number) for number in range(count)]
     return Log(
         entries=sorted(entries, key=lambda entry: entry.at),

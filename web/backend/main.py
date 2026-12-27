@@ -13,13 +13,16 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
-from starlette.responses import Response
+from starlette.responses import PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 import assistants
+import chat_export
+import full_export
 import suspects
+from assistant_tools import as_log
 from assistants import AccessRequest
 from auth import AccessToken, CurrentUser, User, current_user
 from database import Database, Db
@@ -30,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).parent
 BUCKET = "gut-tracker-photos"
+PHOTOS_AT_ONCE = 1000
 
 # Every route that returns a user's data belongs on this router. The one exception is /mcp, where
 # assistants.McpEndpoint checks the assistant's token and that its owner is an allowed user.
@@ -180,27 +184,68 @@ class Photos:
 
     def __init__(self, request: Request, user: CurrentUser, token: AccessToken) -> None:
         self.supabase: httpx.AsyncClient = request.app.state.supabase
-        self.folder = f"/storage/v1/object/{BUCKET}/{user.id}"
+        self.folder = user.id
         self.headers = {"Authorization": f"Bearer {token}"}
 
     async def add(self, meal_id: UUID, jpeg: bytes) -> None:
         """Adding it again keeps the first, so that a save can be repeated."""
-        response = await self._ask("POST", meal_id, content=jpeg)
+        response = await self._ask(
+            "POST",
+            f"{BUCKET}/{self.folder}/{meal_id}.jpg",
+            headers={"Content-Type": "image/jpeg"},
+            content=jpeg,
+        )
         if not response.is_success and storage_status(response) != 409:
             raise HTTPException(503)
 
-    async def read(self, meal_id: UUID) -> bytes:
-        response = await self._ask("GET", meal_id)
+    async def read(self, name: str) -> bytes:
+        response = await self._ask("GET", f"{BUCKET}/{self.folder}/{name}")
         if not response.is_success:
             raise HTTPException(404 if storage_status(response) == 404 else 503)
         return response.content
 
-    async def _ask(self, method: str, meal_id: UUID, **options: Any) -> httpx.Response:
+    async def names(self) -> list[str]:
+        """Every file name in the folder, also of a photo whose meal was never saved."""
+        names: list[str] = []
+        while page := await self._page_of_names(len(names)):
+            names += page
+        return names
+
+    async def delete_all(self) -> None:
+        while names := await self._page_of_names(0):
+            response = await self._ask(
+                "DELETE",
+                BUCKET,
+                json={"prefixes": [f"{self.folder}/{name}" for name in names]},
+                timeout=60,
+            )
+            # Storage lists what it deleted. If that is nothing, asking again would never end.
+            if not response.is_success or not response.json():
+                raise HTTPException(503)
+
+    async def _page_of_names(self, offset: int) -> list[str]:
+        response = await self._ask(
+            "POST",
+            f"list/{BUCKET}",
+            json={
+                "prefix": self.folder,
+                "limit": PHOTOS_AT_ONCE,
+                "offset": offset,
+                "sortBy": {"column": "name", "order": "asc"},
+            },
+        )
+        if not response.is_success:
+            raise HTTPException(503)
+        return [file["name"] for file in response.json()]
+
+    async def _ask(
+        self, method: str, path: str, headers: dict[str, str] | None = None, **options: Any
+    ) -> httpx.Response:
         try:
             return await self.supabase.request(
                 method,
-                f"{self.folder}/{meal_id}.jpg",
-                headers={**self.headers, "Content-Type": "image/jpeg"},
+                f"/storage/v1/object/{path}",
+                headers={**(headers or {}), **self.headers},
                 **options,
             )
         except httpx.RequestError as error:
@@ -257,7 +302,7 @@ async def add_photo(meal_id: UUID, request: Request, photos: MealPhotos) -> None
 @signed_in.get("/meals/{meal_id}/photo")
 async def read_photo(meal_id: UUID, photos: MealPhotos) -> Response:
     return Response(
-        await photos.read(meal_id),
+        await photos.read(f"{meal_id}.jpg"),
         media_type="image/jpeg",
         headers={"Cache-Control": "no-store"},
     )
@@ -392,6 +437,57 @@ async def list_assistants(db: Db) -> list[ConnectedAssistant]:
 @signed_in.delete("/assistants/{assistant_id}", status_code=204)
 async def revoke_assistant(assistant_id: UUID, db: Db) -> None:
     await db.ask("DELETE", "assistants", params={"id": f"eq.{assistant_id}"})
+
+
+async def log_of_days(db: Database, first_day: str, last_day: str) -> dict[str, Any]:
+    span = {"first_day": first_day, "last_day": last_day}
+    return (await db.ask("POST", "rpc/log_of_days", json=span)).json()
+
+
+@signed_in.get("/export/chat")
+async def export_for_chat(first_day: date, last_day: date, db: Db) -> Response:
+    """The entries of these days and all suspects, as an assistant gets them, to read as text."""
+    if last_day < first_day:
+        raise HTTPException(422)
+    rows = await log_of_days(db, first_day.isoformat(), last_day.isoformat())
+    text = chat_export.as_text(
+        first_day, last_day, as_log(rows, first_day, last_day), await list_suspects(db)
+    )
+    return PlainTextResponse(text, headers={"Cache-Control": "no-store"})
+
+
+@signed_in.get("/export/everything")
+async def export_everything(db: Db, photos: MealPhotos) -> Response:
+    """All the user's data as a zip file. Not the Google token or the assistants' hashes: whoever
+    gets hold of the file must not get access with it."""
+    google = await db.ask("GET", "google_health", params={"select": "refused,imported_at"})
+    approved = await db.ask(
+        "GET",
+        "assistants",
+        params={"select": "name,approved_at,connected", "order": "approved_at,id"},
+    )
+    data = {
+        **await log_of_days(db, "-infinity", "infinity"),
+        "google_health": next(iter(google.json()), None),
+        "assistants": approved.json(),
+    }
+    return StreamingResponse(
+        full_export.as_zip(data, await photos.names(), photos.read),
+        media_type="application/zip",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@signed_in.delete("/everything", status_code=204)
+async def delete_everything(db: Db, photos: MealPhotos, google: Google) -> None:
+    """Deletes all the user's data but not the account, which other apps share. Can be repeated."""
+    # Before the log, so that the app does not look empty while photos are left.
+    await photos.delete_all()
+    google_tokens = (await db.ask("POST", "rpc/delete_everything", json={})).json()
+    for token in google_tokens:
+        await google.revoke(token)
+    # One may have been added meanwhile.
+    await photos.delete_all()
 
 
 class WebApp(StaticFiles):

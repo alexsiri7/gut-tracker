@@ -92,7 +92,7 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
       const response = await fetch(path, {
         ...init,
         headers,
-        signal: AbortSignal.timeout(15_000),
+        signal: init?.signal ?? AbortSignal.timeout(15_000),
       }).catch(() => undefined)
       if (response?.status === 401) await auth.signOut({ scope: 'local' })
       if (response?.ok) setUnreachable(false)

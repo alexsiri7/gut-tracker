@@ -321,23 +321,25 @@ def read_log(client: TestClient, first_day: str, last_day: str) -> dict:
     return ask_mcp(client, "tools/call", name="read_log", arguments=arguments).json()["result"]
 
 
-def test_an_assistant_is_told_what_the_user_has_not_checked_or_confirmed(client_for):
-    meal = {
-        "day": "2026-01-02",
-        "name": "Pasta",
-        "foods": ["Spaghetti"],
-        "unchecked_foods": ["Salad"],
-        "ingredients": ["Tomato"],
-        "unchecked_ingredients": ["Onion"],
-        "unconfirmed_ingredients": ["Garlic"],
-        "eaten_at": "2026-01-01T23:15:00+00:00",
-        "utc_offset_minutes": 60,
-    }
-    log = {"meals": [meal], "drinks": [], "gut_checks": [], "weekly_measures": [], "nights": []}
+# With a recognised dish of which the user checked and confirmed only a part.
+PASTA = {
+    "day": "2026-01-02",
+    "name": "Pasta",
+    "foods": ["Spaghetti"],
+    "unchecked_foods": ["Salad"],
+    "ingredients": ["Tomato"],
+    "unchecked_ingredients": ["Onion"],
+    "unconfirmed_ingredients": ["Garlic"],
+    "eaten_at": "2026-01-01T23:15:00+00:00",
+    "utc_offset_minutes": 60,
+}
+LOG = {"meals": [PASTA], "drinks": [], "gut_checks": [], "weekly_measures": [], "nights": []}
 
+
+def test_an_assistant_is_told_what_the_user_has_not_checked_or_confirmed(client_for):
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/rest/v1/rpc/read_log":
-            return httpx.Response(200, json=log)
+            return httpx.Response(200, json=LOG)
         return owned_by("a@example.com")
 
     with client_for(supabase) as client:
@@ -358,6 +360,86 @@ def test_an_assistant_is_told_what_the_user_has_not_checked_or_confirmed(client_
             ],
         }
     ]
+
+
+def test_the_export_for_chat_tells_what_is_not_known(client_for):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return httpx.Response(200, json=LOG if request.url.path.endswith("log_of_days") else [])
+
+    def export(first_day: str, last_day: str) -> httpx.Response:
+        days = {"first_day": first_day, "last_day": last_day}
+        return client.get("/api/export/chat", params=days, headers=BEARER)
+
+    with client_for(supabase) as client:
+        text = export("2026-01-01", "2026-01-02").text
+        assert export("2026-01-02", "2026-01-01").status_code == 422
+    *_, empty_day, day = text.split("\n\n")
+    assert empty_day.splitlines() == [
+        "2026-01-01, Thursday",
+        "Symptoms: not rated",
+        "Sleep: unknown",
+    ]
+    assert day.splitlines()[-1] == (
+        "- 00:15 Meal: Pasta. Foods: Spaghetti, Salad (not checked)."
+        " Ingredients: Tomato, Onion (not checked), Garlic (unconfirmed)"
+    )
+
+
+def test_an_export_without_all_photos_does_not_arrive_as_complete(client_for):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        if path.endswith("log_of_days"):
+            return httpx.Response(200, json=LOG)
+        if "/object/list/" in path:
+            first_page = json.loads(request.content)["offset"] == 0
+            return httpx.Response(200, json=[{"name": "meal.jpg"}] if first_page else [])
+        return httpx.Response(500) if path.endswith("meal.jpg") else httpx.Response(200, json=[])
+
+    # The server ends the connection on an error after the answer has started.
+    with client_for(supabase) as client, pytest.raises(RuntimeError, match="already started"):
+        client.get("/api/export/everything", headers=BEARER)
+
+
+@pytest.mark.parametrize(
+    ("storage", "google", "status", "log_deleted"),
+    [
+        (httpx.Response(500), 200, 503, False),
+        # Storage leaves out what it did not delete.
+        (httpx.Response(200, json=[]), 200, 503, False),
+        (None, 400, 204, True),
+    ],
+)
+def test_a_deletion_is_confirmed_only_when_nothing_is_left(
+    client_for, storage, google, status, log_deleted
+):
+    """storage is its answer to a request to delete. None deletes the photo."""
+    photos = [{"name": "meal.jpg"}]
+    asked = []
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(google)
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        if request.url.path == "/rest/v1/rpc/delete_everything":
+            return httpx.Response(200, json=["google-token"])
+        if request.method == "DELETE":
+            if storage:
+                return storage
+            deleted = [*photos]
+            photos.clear()
+            return httpx.Response(200, json=deleted)
+        return httpx.Response(200, json=photos)
+
+    with client_for(internet) as client:
+        assert client.delete("/api/everything", headers=BEARER).status_code == status
+    assert ("/rest/v1/rpc/delete_everything" in asked) is log_deleted
+    assert ("/revoke" in asked) is log_deleted
 
 
 @pytest.mark.parametrize(

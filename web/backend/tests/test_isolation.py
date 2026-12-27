@@ -513,6 +513,101 @@ def test_sleep_is_imported_from_the_first_entry_of_any_kind(
     assert import_start(supabase, connected) == "2026-01-02"
 
 
+def log_days(supabase: httpx.Client, person: Person, table: str, time: str, *entries: dict) -> None:
+    """Stores entries given with the `day` of March 2026 they belong to."""
+    for entry in entries:
+        day = f"2026-03-{entry['day']:02}"
+        row = {**entry, time: f"{day}T12:00:00Z", "utc_offset_minutes": 0}
+        del row["day"]
+        supabase.post(f"/rest/v1/{table}", json=row, headers=person.headers).raise_for_status()
+
+
+def rate(supabase: httpx.Client, person: Person, *checks: dict) -> None:
+    log_days(supabase, person, "gut_checks", "checked_at", *checks)
+
+
+def eat(supabase: httpx.Client, person: Person, *meals: dict) -> None:
+    meals = [{"id": str(uuid.uuid4()), **meal} for meal in meals]
+    log_days(supabase, person, "meals", "eaten_at", *meals)
+
+
+def suspects(app: TestClient, person: Person) -> dict[str, tuple[int, int, int, int, bool]]:
+    """Bad days and days with each, bad days and days without it, and whether they are too few."""
+    response = app.get("/api/suspects", headers=person.headers)
+    return {
+        s["name"]: (
+            s["bad_days_with"],
+            s["days_with"],
+            s["bad_days_without"],
+            s["days_without"],
+            s["too_few_days"],
+        )
+        for s in response.raise_for_status().json()
+    }
+
+
+def test_suspects_count_rated_days_that_were_bad_or_came_before_a_bad_day(supabase, app):
+    person = sign_up(supabase)
+    rate(
+        supabase,
+        person,
+        {"day": 2, "bloating": 3},
+        {"day": 5, "pain": 0},
+        {"day": 6, "urgency": 2},
+        {"day": 10, "bloating": 1},
+        # Not a symptom, so the day stays unrated.
+        {"day": 12, "stool_type": 7},
+    )
+    eat(
+        supabase,
+        person,
+        {"day": 1, "foods": ["Onion"]},
+        {"day": 5, "foods": ["Soup"], "ingredients": ["Onion"]},
+        {"day": 10, "foods": ["onion"], "ingredients": ["Onion"]},
+        {"day": 12, "foods": ["ONION"]},
+    )
+    assert suspects(app, person) == {"ONION": (1, 2, 2, 2, True), "Soup": (1, 1, 2, 3, True)}
+
+
+def test_only_days_with_much_coffee_or_water_are_suspect(supabase, app):
+    person = sign_up(supabase)
+    rate(supabase, person, {"day": 1, "bloating": 2}, {"day": 3, "bloating": 0})
+    drinks = [("coffee", 1, 3), ("coffee", 3, 2), ("water", 1, 6), ("water", 3, 5)]
+    for kind, day, count in drinks:
+        log_days(supabase, person, "drinks", "had_at", *[{"day": day, "kind": kind}] * count)
+    counts = (1, 1, 0, 1, True)
+    assert suspects(app, person) == {
+        "3 or more coffees": counts,
+        "1.5 L or more of water": counts,
+    }
+
+
+@pytest.mark.parametrize(
+    ("days_with", "days_without", "too_few"), [(4, 5, True), (5, 4, True), (5, 5, False)]
+)
+def test_a_suspect_needs_five_days_with_and_five_without(
+    supabase, app, days_with, days_without, too_few
+):
+    person = sign_up(supabase)
+    days = range(1, days_with + days_without + 1)
+    rate(supabase, person, *({"day": day, "bloating": 0} for day in days))
+    eat(supabase, person, *({"day": day, "foods": ["Cream"]} for day in days[:days_with]))
+    assert suspects(app, person) == {"Cream": (0, days_with, 0, days_without, too_few)}
+
+
+def test_stranger_cannot_read_suspects(supabase, app, stranger):
+    owner = sign_up(supabase)
+    rate(supabase, owner, {"day": 1, "bloating": 2})
+    eat(supabase, owner, {"day": 1, "foods": ["Onion"]})
+    assert list(suspects(app, owner)) == ["Onion"]
+
+    for read in (
+        supabase.get("/rest/v1/suspects", headers=stranger),
+        app.get("/api/suspects", headers=stranger),
+    ):
+        assert read.status_code == 401 or read.json() == []
+
+
 def test_api_refuses_a_session_that_signed_out(supabase, app):
     person = sign_up(supabase)
     assert app.get("/api/me", headers=person.headers).json()["id"] == person.id

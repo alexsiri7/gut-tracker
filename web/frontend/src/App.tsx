@@ -4,6 +4,7 @@ import { BrowserRouter, Link, Navigate, NavLink, Route, Routes } from 'react-rou
 import { GutCheck } from './GutCheck'
 import { EditMeal, NewMeal } from './Meal'
 import { Settings } from './Settings'
+import { Suspects } from './Suspects'
 import { Today } from './Today'
 import type { OnSaveEndedAway } from './useSave'
 import { WeeklyCheckIn } from './WeeklyCheckIn'
@@ -161,7 +162,7 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
             path="/meals/:id"
             element={<EditMeal send={send} onSaveEndedAway={onSaveEndedAway} />}
           />
-          <Route path="/suspects" element={<Tab title="Suspects" empty="No suspects yet." />} />
+          <Route path="/suspects" element={<Suspects send={send} savesAway={savesAway.count} />} />
           <Route
             path="/gut-check/*"
             element={<GutCheck send={send} onSaveEndedAway={onSaveEndedAway} />}
@@ -181,14 +182,5 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
         <NavLink to="/suspects">Suspects</NavLink>
       </nav>
     </BrowserRouter>
-  )
-}
-
-function Tab({ title, empty }: { title: string; empty: string }) {
-  return (
-    <>
-      <h1>{title}</h1>
-      <p>{empty}</p>
-    </>
   )
 }

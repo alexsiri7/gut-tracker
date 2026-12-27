@@ -64,6 +64,8 @@ address. Postgres and storage policies enforce that, not the backend, so:
   `drinks`. Go by that day, never by the server's date.
 - The table of a new kind of log entry goes into `sleep_import_start`: sleep is imported from the
   first entry of any kind.
+- Suspects are counted in the view `gut_tracker.suspects`. Whatever reports them reads it as
+  `list_suspects` does and never counts again, so that the counts are the same everywhere.
 - Only Postgres acts without a user: `pg_cron` runs `gut_tracker.refresh_sleep` every hour, which asks
   Google for the sleep of everyone connected. Failures are warnings in the Postgres log.
 - Releases migrate before they deploy, so a migration must work with the version still running.

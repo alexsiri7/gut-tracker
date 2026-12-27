@@ -7,7 +7,6 @@ from collections.abc import Callable
 from datetime import timedelta
 
 import httpx
-import pytest
 from PIL import Image
 from playwright.sync_api import APIRequestContext, APIResponse, Browser, Request, Response, expect
 

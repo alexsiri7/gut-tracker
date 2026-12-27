@@ -199,6 +199,10 @@ class Meal(MealDetails):
 MEAL_COLUMNS = ",".join(Meal.model_fields)
 
 
+def photo_name(meal_id: UUID) -> str:
+    return f"{meal_id}.jpg"
+
+
 class Photos:
     """The caller's folder in storage, asked as the caller, so its policies decide."""
 
@@ -211,7 +215,7 @@ class Photos:
         """Adding it again keeps the first, so that a save can be repeated."""
         response = await self._ask(
             "POST",
-            f"{BUCKET}/{self.folder}/{meal_id}.jpg",
+            f"{BUCKET}/{self.folder}/{photo_name(meal_id)}",
             headers={"Content-Type": "image/jpeg"},
             content=jpeg,
         )
@@ -330,7 +334,7 @@ class LateRecognition:
     async def _dish(self, meal_id: UUID) -> Dish:
         """An empty one if this photo can never be recognised, so that it is not tried forever."""
         try:
-            return await self.recognition.recognise(await self.photos.read(meal_id))
+            return await self.recognition.recognise(await self.photos.read(photo_name(meal_id)))
         except Unusable:
             return Dish()
         except HTTPException as error:
@@ -428,7 +432,7 @@ async def add_photo(meal_id: UUID, request: Request, photos: MealPhotos) -> None
 @signed_in.get("/meals/{meal_id}/photo")
 async def read_photo(meal_id: UUID, photos: MealPhotos) -> Response:
     return Response(
-        await photos.read(f"{meal_id}.jpg"),
+        await photos.read(photo_name(meal_id)),
         media_type="image/jpeg",
         headers={"Cache-Control": "no-store"},
     )

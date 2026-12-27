@@ -3,10 +3,16 @@ A private phone web app for logging food, drinks, gut symptoms and weekly measur
 
 ## Android app
 
-`android/` is a placeholder app (`net.interstellarai.guttracker`) so that the phone already
-gets gut-tracker from Play internal testing. #15 replaces it with the web app wrapper, keeping
-the package name, the upload key (Doppler `shared`/`stg_gut_tracker`, alias `gut-tracker`) and
-the version code (commit count of main), so installed copies update in place.
+`android/` is the app on Play internal testing (`net.interstellarai.guttracker`). It opens
+`https://gut-tracker.interstellarai.net` full screen in Chrome, as a Trusted Web Activity, so a change
+to the web app needs no app release and Google sign-in works. Google refuses it in embedded web views.
+
+- Keep the package name, the upload key (Doppler `shared`/`stg_gut_tracker`, alias `gut-tracker`) and
+  the version code (commit count of main), so installed copies update in place.
+- `web/frontend/public/.well-known/assetlinks.json` lists the upload key and every Play app signing
+  key. If the key that signed the installed app is missing there, Chrome shows an address bar.
+- The app asks about updates before it opens the web app, because Chrome covers it afterwards. A
+  downloaded update waits for the next opening, which asks to restart.
 
 ### Acceptance tests
 
@@ -22,13 +28,8 @@ a real phone, so CI only compiles them. To run them:
 ```sh
 cd android
 ./gradlew :acceptance:connectedDebugAndroidTest \
-  -Pandroid.testInstrumentationRunnerArguments.webApp=<web app address>
+  -Pandroid.testInstrumentationRunnerArguments.webApp=https://gut-tracker.interstellarai.net
 ```
-
-A scenario marked `@Test(expected = AssertionError.class)` is specified but not implemented: its
-test is reported as passed while the scenario fails. Once the scenario works, the test fails until
-`expected` is removed. Remove it too to see why the scenario fails. Until the web app exists, leave
-`webApp` out.
 
 ## Web app
 

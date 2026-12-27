@@ -37,6 +37,9 @@ got=$(status -X POST "$app/mcp")
 curl -fsS --max-time 30 "$app/.well-known/oauth-authorization-server" |
   jq -e --arg app "$app" '.issuer == $app' >/dev/null ||
   fail "$app/.well-known/oauth-authorization-server does not give $app as the issuer."
+diff "$(dirname "$0")/frontend/public/.well-known/assetlinks.json" \
+  <(curl -fsS --max-time 30 "$app/.well-known/assetlinks.json") ||
+  fail "$app/.well-known/assetlinks.json is not the one in the repository, so the Android app would show an address bar."
 
 curl -fsS --max-time 30 -H "apikey: $SUPABASE_PUBLISHABLE_KEY" "$SUPABASE_URL/auth/v1/settings" |
   jq -e --arg sign_in "${SIGN_IN-}" \

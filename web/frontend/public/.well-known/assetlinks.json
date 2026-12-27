@@ -1,0 +1,17 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "net.interstellarai.guttracker",
+      "sha256_cert_fingerprints": [
+        "18:E1:21:7A:41:B4:45:86:0F:CE:D1:F7:39:8A:8E:00:48:38:30:85:0A:F8:66:40:F6:AD:ED:E0:71:A4:00:46",
+        "B4:62:67:C8:9A:77:AF:15:E7:56:36:DF:73:83:79:17:3F:A4:4A:11:65:CB:B5:DB:C0:FB:93:87:42:45:E2:FD",
+        "64:A9:57:06:61:F2:A7:63:EC:69:46:DA:89:D0:48:60:93:BF:18:C8:F2:F5:33:A9:C9:D0:97:F0:EA:26:BA:BC",
+        "3A:53:7E:97:4C:5A:B2:6D:B9:B2:F5:CA:E0:6B:3F:DD:72:70:56:D2:FA:B4:AB:42:65:4E:3D:FE:8F:E6:DC:FB"
+      ]
+    }
+  }
+]

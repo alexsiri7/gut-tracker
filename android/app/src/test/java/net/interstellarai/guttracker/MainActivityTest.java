@@ -1,0 +1,52 @@
+package net.interstellarai.guttracker;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import java.util.concurrent.TimeUnit;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowPackageManager;
+
+/** A copy that Play did not install, on a phone whose browser has no full-screen mode. */
+@RunWith(RobolectricTestRunner.class)
+public class MainActivityTest {
+
+    @Test
+    public void asksPlayThenOpensTheWebAppAndCloses() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ComponentName browser = new ComponentName("browser", "browser.Main");
+        IntentFilter pages = new IntentFilter(Intent.ACTION_VIEW);
+        pages.addCategory(Intent.CATEGORY_BROWSABLE);
+        pages.addCategory(Intent.CATEGORY_DEFAULT);
+        pages.addDataScheme("http");
+        pages.addDataScheme("https");
+        ShadowPackageManager packages = Shadows.shadowOf(context.getPackageManager());
+        packages.addActivityIfNotPresent(browser);
+        packages.addIntentFilterForActivity(browser, pages);
+
+        Intent drawer = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class, drawer).create();
+        MainActivity activity = controller.get();
+        assertNull(Shadows.shadowOf(activity).peekNextStartedActivity());
+
+        controller.start().resume().visible();
+        ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS);
+
+        Intent opened = Shadows.shadowOf(activity).getNextStartedActivity();
+        assertEquals("https://gut-tracker.interstellarai.net/", opened.getDataString());
+        assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+        assertTrue(activity.isFinishing());
+    }
+}

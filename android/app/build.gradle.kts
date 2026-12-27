@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = "net.interstellarai.guttracker"
     compileSdk = 36
+    testOptions.unitTests.isIncludeAndroidResources = true
 
     defaultConfig {
         applicationId = "net.interstellarai.guttracker"
@@ -17,5 +18,8 @@ android {
 }
 
 dependencies {
+    implementation("com.google.androidbrowserhelper:androidbrowserhelper:2.8.0")
     implementation("com.google.android.play:app-update:2.1.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
 }

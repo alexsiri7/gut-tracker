@@ -3,17 +3,21 @@
 import os
 import time
 import uuid
+from base64 import urlsafe_b64encode
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from main import SCHEMA, create_app
+from database import SCHEMA
+from main import create_app
 
 STACK = ("API_URL", "PUBLISHABLE_KEY", "DB_URL")
 if missing := [name for name in STACK if name not in os.environ]:
@@ -606,6 +610,166 @@ def test_stranger_cannot_read_suspects(supabase, app, stranger):
         app.get("/api/suspects", headers=stranger),
     ):
         assert read.status_code == 401 or read.json() == []
+
+
+REDIRECT = "https://assistant.example/callback"
+VERIFIER = "v" * 43
+CHALLENGE = urlsafe_b64encode(sha256(VERIFIER.encode()).digest()).decode().rstrip("=")
+
+
+def register(app: TestClient, name: str = "Assistant") -> str:
+    client = {"client_name": name, "redirect_uris": [REDIRECT]}
+    return app.post("/oauth/register", json=client).raise_for_status().json()["client_id"]
+
+
+def approve(app: TestClient, person: Person, client_id: str) -> str:
+    """The code the assistant gets."""
+    asked = {"client_id": client_id, "redirect_uri": REDIRECT, "code_challenge": CHALLENGE}
+    approved = app.post("/api/assistants", json=asked, headers=person.headers)
+    redirect_to = approved.raise_for_status().json()["redirect_to"]
+    return parse_qs(urlsplit(redirect_to).query)["code"][0]
+
+
+def exchange(
+    app: TestClient,
+    client_id: str,
+    code: str,
+    redirect_uri: str = REDIRECT,
+    code_verifier: str = VERIFIER,
+) -> httpx.Response:
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "code_verifier": code_verifier,
+    }
+    return app.post("/oauth/token", data=form)
+
+
+def connect(app: TestClient, person: Person) -> str:
+    """The token of an assistant that this person approved."""
+    client_id = register(app)
+    code = approve(app, person, client_id)
+    return exchange(app, client_id, code).raise_for_status().json()["access_token"]
+
+
+def call_tool(app: TestClient, token: str, tool: str, **arguments: str) -> httpx.Response:
+    return app.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        },
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+
+
+def answer(response: httpx.Response) -> dict[str, Any]:
+    return response.raise_for_status().json()["result"]["structuredContent"]
+
+
+def test_an_assistant_reads_the_log_and_suspects_of_its_owner_only(supabase, app):
+    owner, other = sign_up(supabase), sign_up(supabase)
+    for person, food in ((owner, "Onion"), (other, "Garlic")):
+        rate(supabase, person, {"day": 2, "bloating": 2}, {"day": 3, "stool_type": 4})
+        eat(supabase, person, {"day": 2, "foods": [food]}, {"day": 5, "foods": ["Too late"]})
+    token = connect(app, owner)
+
+    log = answer(call_tool(app, token, "read_log", first_day="2026-03-01", last_day="2026-03-04"))
+    assert sorted(entry["kind"] for entry in log["entries"]) == ["gut check", "gut check", "meal"]
+    foods = [entry["foods"] for entry in log["entries"] if entry["kind"] == "meal"]
+    assert foods == [[{"name": "Onion", "status": "checked"}]]
+    assert [day["symptoms"] for day in log["days"]] == ["unrated", "rated", "unrated", "unrated"]
+    assert answer(call_tool(app, token, "read_suspects"))["suspects"] == [
+        {
+            "name": "Onion",
+            "with": {"bad_days": 1, "days": 1},
+            "without": {"bad_days": 0, "days": 0},
+            "too_few_days": True,
+        }
+    ]
+
+
+def test_an_assistants_token_reaches_nothing_but_the_read_functions(supabase, app, owner):
+    bearer = {"Authorization": f"Bearer {connect(app, owner)}"}
+    for table in ("meals", "drinks", "gut_checks", "nights", "suspects", "assistants"):
+        assert supabase.get(f"/rest/v1/{table}", headers=bearer).status_code == 401
+        assert supabase.get(f"/rest/v1/{table}").status_code == 401
+    assert supabase.post("/rest/v1/drinks", json={}, headers=bearer).status_code == 401
+    assert app.get("/api/me", headers=bearer).status_code == 401
+
+
+def test_stranger_cannot_see_revoke_or_plant_an_assistant(supabase, app, stranger):
+    owner = sign_up(supabase)
+    token = connect(app, owner)
+    listed = app.get("/api/assistants", headers=owner.headers).raise_for_status().json()
+    assert [assistant["name"] for assistant in listed] == ["Assistant"]
+    assistant = {"id": f"eq.{listed[0]['id']}"}
+
+    read = supabase.get("/rest/v1/assistants", params={"select": "id"}, headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    app.delete(f"/api/assistants/{listed[0]['id']}", headers=stranger)
+    supabase.delete("/rest/v1/assistants", params=assistant, headers=stranger)
+    planted = {"name": "Mine", "code_hash": "\\x00", "user_id": owner.id}
+    assert supabase.post("/rest/v1/assistants", json=planted, headers=stranger).is_client_error
+    assert app.get("/api/assistants", headers=owner.headers).json() == listed
+    assert call_tool(app, token, "read_suspects").status_code == 200
+
+    app.delete(f"/api/assistants/{listed[0]['id']}", headers=owner.headers).raise_for_status()
+    assert call_tool(app, token, "read_suspects").status_code == 401
+    direct = supabase.post("/rest/v1/rpc/read_suspects", json={"token": token})
+    assert direct.status_code == 401
+
+
+def test_a_code_works_once_and_only_for_the_assistant_that_was_approved(app, owner):
+    client_id = register(app)
+    code = approve(app, owner, client_id)
+    for refused in (
+        exchange(app, register(app, "Another"), code),
+        exchange(app, client_id, code, redirect_uri="https://assistant.example/other"),
+        exchange(app, client_id, code, code_verifier="w" * 43),
+    ):
+        assert (refused.status_code, refused.json()) == (400, {"error": "invalid_grant"})
+    assert exchange(app, client_id, code).status_code == 200
+    assert exchange(app, client_id, code).status_code == 400
+
+
+def test_a_code_expires(supabase, app):
+    person = sign_up(supabase)
+    client_id = register(app)
+    code = approve(app, person, client_id)
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.execute(
+            "update gut_tracker.assistants set approved_at = approved_at - interval '10 minutes'"
+            " where user_id = %s",
+            (person.id,),
+        )
+    assert exchange(app, client_id, code).status_code == 400
+    assert app.get("/api/assistants", headers=person.headers).json() == []
+
+
+def test_callers_without_a_session_can_run_only_what_checks_a_token():
+    """A new function is open to `public` until revoked, and `anon` can use the schema."""
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        open_to_anon = db.execute(
+            "select proname from pg_proc where pronamespace = 'gut_tracker'::regnamespace"
+            " and has_function_privilege('anon', oid, 'execute')"
+        )
+        assert {name for (name,) in open_to_anon} == {
+            "act_for_owner",
+            "assistant_owner",
+            "connect_assistant",
+            "read_log",
+            "read_suspects",
+            # Only checks the list it is given.
+            "is_list_of_items",
+        }
 
 
 def test_api_refuses_a_session_that_signed_out(supabase, app):

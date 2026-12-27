@@ -1,4 +1,5 @@
 import json
+from base64 import urlsafe_b64encode
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -229,12 +230,144 @@ def test_the_first_import_records_a_refusal_but_not_an_outage(
     assert calls == [{"token": "refresh", "data_points": points} for points in recorded]
 
 
+REDIRECT = "https://assistant.example/callback"
+
+
+def ask_mcp(client: TestClient, method: str = "tools/list", **params) -> httpx.Response:
+    call = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    accept = {"Accept": "application/json, text/event-stream"}
+    return client.post("/mcp", json=call, headers={**BEARER, **accept})
+
+
+def owned_by(email: str) -> httpx.Response:
+    return httpx.Response(200, json=[{"id": "1", "email": email}])
+
+
+def test_an_assistant_is_refused_once_its_owner_is_no_longer_allowed(client_for):
+    with client_for(lambda _: owned_by("a@example.com")) as client:
+        assert ask_mcp(client).status_code == 200
+    with client_for(lambda _: owned_by("former@example.com")) as client:
+        response = ask_mcp(client)
+    assert response.status_code == 401
+    # Where an assistant finds out how to ask for access.
+    metadata = "http://testserver/.well-known/oauth-protected-resource/mcp"
+    assert f'resource_metadata="{metadata}"' in response.headers["www-authenticate"]
+
+
+def test_an_outage_does_not_make_assistants_ask_for_approval_again(client_for):
+    with client_for(supabase_down) as client:
+        assert ask_mcp(client).status_code == 503
+
+
+@pytest.mark.parametrize(
+    ("redirect", "status"),
+    [
+        (REDIRECT, 201),
+        ("http://localhost:3118/callback", 201),
+        ("http://127.0.0.1:3118/callback", 201),
+        ("http://[::1]:3118/callback", 201),
+        ("http://assistant.example/callback", 400),
+        ("http://localhost.evil.example/callback", 400),
+        ("javascript:alert(1)", 400),
+        ("cursor://callback", 400),
+        ("https://assistant.example/callback#part", 400),
+    ],
+)
+def test_an_assistant_gets_its_code_only_at_a_safe_address(client_for, redirect, status):
+    # The client id is not signed, so the assistant can also make one up without registering.
+    client_id = urlsafe_b64encode(json.dumps({"redirect_uris": [redirect]}).encode()).decode()
+    asked = {"client_id": client_id, "redirect_uri": redirect, "code_challenge": "c" * 43}
+    with client_for(lambda _: httpx.Response(200, json={"id": "1", "email": "a@example.com"})) as c:
+        assert c.post("/oauth/register", json={"redirect_uris": [redirect]}).status_code == status
+        approved = c.post("/api/assistants", json=asked, headers=BEARER)
+        assert approved.status_code == (200 if status == 201 else 422)
+
+
+def test_the_user_is_told_the_host_a_browser_would_go_to(client_for):
+    redirect = "https://evil.example\\@assistant.example/callback"
+    with client_for(lambda _: httpx.Response(200, json={"id": "1", "email": "a@example.com"})) as c:
+        client = c.post("/oauth/register", json={"client_name": "X", "redirect_uris": [redirect]})
+        asked = {
+            "client_id": client.json()["client_id"],
+            "redirect_uri": redirect,
+            "code_challenge": "c" * 43,
+        }
+        shown = c.get("/api/assistants/request", params=asked, headers=BEARER)
+        assert shown.json() == {"name": "X", "returns_to": "evil.example"}
+        asked["redirect_uri"] = REDIRECT
+        for refused in (
+            c.get("/api/assistants/request", params=asked, headers=BEARER),
+            c.post("/api/assistants", json=asked, headers=BEARER),
+        ):
+            assert refused.status_code == 422
+
+
+def read_log(client: TestClient, first_day: str, last_day: str) -> dict:
+    arguments = {"first_day": first_day, "last_day": last_day}
+    return ask_mcp(client, "tools/call", name="read_log", arguments=arguments).json()["result"]
+
+
+def test_an_assistant_is_told_what_the_user_has_not_checked_or_confirmed(client_for):
+    meal = {
+        "day": "2026-01-02",
+        "name": "Pasta",
+        "foods": ["Spaghetti"],
+        "unchecked_foods": ["Salad"],
+        "ingredients": ["Tomato"],
+        "unchecked_ingredients": ["Onion"],
+        "unconfirmed_ingredients": ["Garlic"],
+        "eaten_at": "2026-01-01T23:15:00+00:00",
+        "utc_offset_minutes": 60,
+    }
+    log = {"meals": [meal], "drinks": [], "gut_checks": [], "weekly_measures": [], "nights": []}
+
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/v1/rpc/read_log":
+            return httpx.Response(200, json=log)
+        return owned_by("a@example.com")
+
+    with client_for(supabase) as client:
+        result = read_log(client, "2026-01-02", "2026-01-02")
+    assert result["structuredContent"]["entries"] == [
+        {
+            "kind": "meal",
+            "at": "2026-01-02T00:15:00+01:00",
+            "name": "Pasta",
+            "foods": [
+                {"name": "Spaghetti", "status": "checked"},
+                {"name": "Salad", "status": "unchecked"},
+            ],
+            "ingredients": [
+                {"name": "Tomato", "status": "present"},
+                {"name": "Onion", "status": "unchecked"},
+                {"name": "Garlic", "status": "unconfirmed"},
+            ],
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("last_day", "refused"), [("2027-01-01", False), ("2027-01-02", True), ("2025-12-31", True)]
+)
+def test_an_assistant_reads_at_most_a_leap_year_at_once(client_for, last_day, refused):
+    kinds = ("meals", "drinks", "gut_checks", "weekly_measures", "nights")
+
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/v1/rpc/read_log":
+            return httpx.Response(200, json={kind: [] for kind in kinds})
+        return owned_by("a@example.com")
+
+    with client_for(supabase) as client:
+        assert read_log(client, "2026-01-01", last_day)["isError"] is refused
+
+
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])
 def test_pages_get_the_app(client_for, page):
     with client_for(supabase_down) as client:
         response = client.get(page)
         assert response.text == "the app"
         assert response.headers["cache-control"] == "no-cache"
+        assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
 
 
 def test_built_assets_are_cached_for_good(client_for):

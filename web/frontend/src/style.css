@@ -219,6 +219,12 @@ main {
   margin-bottom: 0.5rem;
 }
 
+.address,
+.assistant p,
+.request p {
+  overflow-wrap: anywhere;
+}
+
 .sleep output {
   display: block;
   min-height: 2.25rem;

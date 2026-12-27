@@ -12,7 +12,6 @@ from phone import COFFEE, WATER, bloating_text, sleep_text
 from stand_ins import Dish, Night
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#11")
 def test_assistant_reads_a_week(phone, assistant, google, photo):
     phone.at(at("21:00", days_ago=7))
     phone.add_coffee()
@@ -46,7 +45,6 @@ def test_assistant_reads_a_week(phone, assistant, google, photo):
     assert log.sleep == {day(ago): timedelta(minutes=400 + ago) for ago in range(7)}
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#11")
 def test_days_with_nothing_logged(phone, assistant):
     phone.at(at("09:00", days_ago=2))
     phone.rate_symptoms(bloating=0)
@@ -60,7 +58,6 @@ def test_days_with_nothing_logged(phone, assistant):
     assert log.sleep == {day(2): None, day(1): None, TODAY: None}
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#11")
 def test_assistant_asks_about_onion(phone, assistant, photo):
     for days_ago, ingredients, bloating in [(9, ("Onion",), 2), (6, ("Onion",), 0), (3, (), 0)]:
         phone.at(at("13:00", days_ago))
@@ -73,7 +70,7 @@ def test_assistant_asks_about_onion(phone, assistant, photo):
     assert assistant.read_suspects()["Onion"] == on_screen
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#8 and #11")
+@pytest.mark.xfail(raises=AssertionError, reason="#8")
 def test_unconfirmed_garlic(phone, assistant, recognition, photo):
     recognition.sees(Dish("Pasta al pomodoro", foods=("Spaghetti",), hidden=("Garlic",)))
     recognition.hold()
@@ -89,7 +86,6 @@ def test_unconfirmed_garlic(phone, assistant, recognition, photo):
     assert log.foods == {"Spaghetti": False}
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#11")
 def test_available_tools(phone, assistant):
     assistant.connect(phone)
 

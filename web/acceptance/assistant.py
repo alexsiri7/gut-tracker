@@ -110,7 +110,9 @@ class Assistant:
                 for food in entry.get("foods", [])
             },
             ingredients={
-                ingredient["name"]: {"present": True, "unconfirmed": False}[ingredient["status"]]
+                ingredient["name"]: {"present": True, "unchecked": False, "unconfirmed": False}[
+                    ingredient["status"]
+                ]
                 for entry in log["entries"]
                 for ingredient in entry.get("ingredients", [])
             },

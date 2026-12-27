@@ -1,9 +1,11 @@
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes } from 'react-router'
+import { ApproveAssistant } from './ApproveAssistant'
 import { GutCheck } from './GutCheck'
 import { EditMeal, NewMeal } from './Meal'
 import { Settings } from './Settings'
+import { rememberPage, returnToPage } from './signInReturn'
 import { Suspects } from './Suspects'
 import { Today } from './Today'
 import type { OnSaveEndedAway } from './useSave'
@@ -25,7 +27,11 @@ export function App({ auth }: { auth: Auth }) {
   useEffect(() => {
     // Reports a sign-in that Google or Supabase sent back with an error.
     void auth.initialize().then(({ error }) => setSignInError(error?.message))
-    const { data } = auth.onAuthStateChange((_event, current) => setSession(current))
+    const { data } = auth.onAuthStateChange((_event, current) => {
+      // Before the router reads the address.
+      if (current) returnToPage()
+      setSession(current)
+    })
     return () => data.subscription.unsubscribe()
   }, [auth])
 
@@ -38,6 +44,7 @@ export function App({ auth }: { auth: Auth }) {
 
 function SignIn(props: { auth: Auth; error?: string; onError: (message?: string) => void }) {
   async function signIn() {
+    rememberPage()
     const { error } = await props.auth.signInWithOAuth({
       provider: 'google',
       options: {
@@ -171,6 +178,7 @@ function Shell({ auth, session }: { auth: Auth; session: Session }) {
             path="/weekly-check-in"
             element={<WeeklyCheckIn send={send} onSaveEndedAway={onSaveEndedAway} />}
           />
+          <Route path="/approve-assistant" element={<ApproveAssistant send={send} />} />
           <Route path="/settings" element={<Settings send={send} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

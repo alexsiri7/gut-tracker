@@ -30,6 +30,13 @@ got=$(status "$app/api/me")
 got=$(status -H 'Authorization: Bearer garbage' "$app/api/me")
 [ "$got" = 401 ] || fail "/api/me with a garbage token answered $got, not 401."
 
+got=$(status -X POST "$app/mcp")
+[ "$got" = 401 ] || fail "/mcp without a token answered $got, not 401."
+# Assistants refuse to connect if this is not the address they used, such as http behind the proxy.
+curl -fsS --max-time 30 "$app/.well-known/oauth-authorization-server" |
+  jq -e --arg app "$app" '.issuer == $app' >/dev/null ||
+  fail "$app/.well-known/oauth-authorization-server does not give $app as the issuer."
+
 curl -fsS --max-time 30 -H "apikey: $SUPABASE_PUBLISHABLE_KEY" "$SUPABASE_URL/auth/v1/settings" |
   jq -e '.external.google and (.mailer_autoconfirm | not)' >/dev/null ||
   fail "Supabase must have Google sign-in enabled, and must not accept unconfirmed email addresses."

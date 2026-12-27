@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">gut-tracker</string>
+    <!-- The app's half of the link with the web app; the other half is assetlinks.json. -->
+    <string name="asset_statements" translatable="false">
+        [{ \"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": { \"namespace\": \"web\", \"site\": \"https://gut-tracker.interstellarai.net\" } }]
+    </string>
     <color name="icon_background">#1F6F5C</color>
     <string name="update_ready">A new version of the app is ready.</string>
     <string name="update_restart">Restart</string>

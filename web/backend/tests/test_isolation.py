@@ -704,6 +704,26 @@ def test_only_days_with_much_coffee_or_water_are_suspect(supabase, app):
     }
 
 
+def test_coffee_and_water_of_a_meal_count_in_suspects_like_tapped_ones(supabase, app):
+    person = sign_up(supabase)
+    rate(supabase, person, {"day": 1, "bloating": 2}, {"day": 3, "bloating": 0})
+    tapped = [{"day": 1, "kind": "coffee"}] * 2 + [{"day": 1, "kind": "water"}] * 4
+    log_days(supabase, person, "drinks", "had_at", *tapped)
+    meal = {"id": str(uuid.uuid4()), "day": 1}
+    drinks = {"foods": ["Coffee", "Water"], "unchecked_foods": ["water"]}
+    eat(supabase, person, {**meal, **drinks}, {"day": 3, "foods": ["Coffee"] * 3})
+    assert suspects(app, person) == {
+        "3 or more coffees": (1, 2, 0, 0, True),
+        "1.5 L or more of water": (1, 1, 0, 1, True),
+    }
+
+    removed = {"foods": [], "unchecked_foods": ["Water"]}
+    supabase.patch(
+        "/rest/v1/meals", params={"id": f"eq.{meal['id']}"}, json=removed, headers=person.headers
+    ).raise_for_status()
+    assert suspects(app, person) == {"3 or more coffees": (0, 1, 1, 1, True)}
+
+
 @pytest.mark.parametrize(
     ("days_with", "days_without", "too_few"), [(4, 5, True), (5, 4, True), (5, 5, False)]
 )

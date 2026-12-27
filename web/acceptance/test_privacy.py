@@ -107,7 +107,6 @@ def test_disconnected(phone, google, refresh_sleep):
     phone.ask_google_for_sleep()
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#12")
 def test_data_deleted(new_phone, google, photo):
     phone = new_phone()
     phone.at(at("09:00", days_ago=1))
@@ -136,7 +135,6 @@ def test_data_deleted(new_phone, google, photo):
     phone.expect_sleep(None)
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#12")
 def test_connections_after_deletion(new_phone, assistant, google, refresh_sleep):
     phone = new_phone()
     phone.at(at("09:00", days_ago=1))

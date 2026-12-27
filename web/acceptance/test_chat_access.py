@@ -96,7 +96,6 @@ def test_available_tools(phone, assistant):
     assert changing == []
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#12")
 def test_last_four_weeks_exported(phone, google, photo):
     phone.at(at("13:20", days_ago=28))
     phone.log_meal(photo, "Too early stew")

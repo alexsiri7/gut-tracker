@@ -19,6 +19,7 @@ others="select relname, relacl::text from pg_class where relnamespace = 'public'
 query "drop schema if exists gut_tracker cascade;
   drop policy if exists \"gut-tracker photos owner select\" on storage.objects;
   drop policy if exists \"gut-tracker photos owner insert\" on storage.objects;
+  drop policy if exists \"gut-tracker photos owner delete\" on storage.objects;
   set storage.allow_delete_query = 'true';
   delete from storage.objects where bucket_id = 'gut-tracker-photos';
   delete from storage.buckets where id = 'gut-tracker-photos';

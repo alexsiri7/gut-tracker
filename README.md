@@ -67,8 +67,12 @@ address. Postgres and storage policies enforce that, not the backend, so:
   `drinks`. Go by that day, never by the server's date.
 - The table of a new kind of log entry goes into `sleep_import_start`: sleep is imported from the
   first entry of any kind.
-- The table of a new kind of log entry also goes into the function `read_log`, and from there into the
-  tool of that name in `web/backend/assistant_tools.py`.
+- The table of a new kind of log entry also goes into the function `log_of_days`, which assistants and
+  both exports read. From there it goes into `as_log` in `web/backend/assistant_tools.py` and its
+  wording into `web/backend/chat_export.py`.
+- Every table with a user's data goes into the function `delete_everything`. One that holds no log
+  entries also goes into `export_everything` in `web/backend/main.py`, without its secrets.
+- Delete photos only through the Storage API: deleting their rows in SQL leaves the files behind.
 - Suspects are counted in the view `gut_tracker.suspects`. Whatever reports them reads it with
   `web/backend/suspects.py` and never counts again, so that the counts are the same everywhere.
 - An AI assistant the user approved holds a token that is no Supabase session. It only works as the

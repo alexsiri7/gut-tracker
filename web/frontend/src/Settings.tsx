@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router'
 import type { Send } from './App'
 import { Assistants } from './Assistants'
 import {
@@ -8,8 +9,20 @@ import {
   sendCode,
   takeGoogleAnswer,
 } from './googleHealth'
+import { YourData } from './YourData'
 
 export function Settings({ send }: { send: Send }) {
+  const [deleted, setDeleted] = useState(false)
+
+  if (deleted) {
+    return (
+      <>
+        <h1>Settings</h1>
+        <p role="status">Everything was deleted.</p>
+        <Link to="/">Go to Today</Link>
+      </>
+    )
+  }
   return (
     <>
       <h1>Settings</h1>
@@ -20,6 +33,10 @@ export function Settings({ send }: { send: Send }) {
       <section className="setting">
         <h2>AI assistants</h2>
         <Assistants send={send} />
+      </section>
+      <section className="setting">
+        <h2>Your data</h2>
+        <YourData send={send} onDeleted={() => setDeleted(true)} />
       </section>
     </>
   )

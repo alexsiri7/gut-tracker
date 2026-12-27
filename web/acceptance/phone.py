@@ -401,11 +401,7 @@ class Phone:
         delete = self.page.get_by_role("button", name="Delete everything")
         tap(delete)
         tap(self.page.get_by_role("dialog").get_by_role("button", name="Delete everything"))
-        expect(self.nothing_logged.or_(self.sign_in)).to_be_visible()
-
-    @property
-    def sign_in(self) -> Locator:
-        return sign_in_button(self.page)
+        expect(self.page.get_by_text("Everything was deleted.")).to_be_visible(timeout=20_000)
 
 
 def suspect_in(text: str) -> Suspect:

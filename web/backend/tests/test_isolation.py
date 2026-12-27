@@ -1,5 +1,7 @@
 """Owner-only access, proved against a real Supabase stack (see README.md)."""
 
+import io
+import json
 import os
 import time
 import uuid
@@ -10,6 +12,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+from zipfile import ZipFile
 
 import httpx
 import psycopg
@@ -17,6 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from database import SCHEMA
+from google_health import GoogleHealth
 from main import create_app
 
 STACK = ("API_URL", "PUBLISHABLE_KEY", "DB_URL")
@@ -115,10 +119,14 @@ def test_stranger_gets_nothing_from_a_photo_address(supabase, photo, stranger, a
     assert IMAGE not in response.content
 
 
-def test_stranger_cannot_list_sign_or_add_photos(supabase, owner, photo, stranger):
+def test_stranger_cannot_list_sign_add_or_delete_photos(supabase, owner, photo, stranger):
     assert list_folder(supabase, owner.id, stranger) == []
     assert sign_url(supabase, photo, stranger).is_client_error
     assert upload(supabase, f"{owner.id}/planted.jpg", stranger).is_client_error
+    delete = {"prefixes": [photo]}
+    supabase.request(
+        "DELETE", "/storage/v1/object/gut-tracker-photos", json=delete, headers=stranger
+    )
     assert list_folder(supabase, owner.id, owner.headers) == ["meal.jpg"]
 
 
@@ -788,6 +796,93 @@ def test_callers_without_a_session_can_run_only_what_checks_a_token():
             # Only checks the list it is given.
             "is_list_of_items",
         }
+
+
+TABLES_OF_USERS = """
+    select table_name from information_schema.columns
+    join information_schema.tables using (table_schema, table_name)
+    where table_schema = 'gut_tracker' and column_name = 'user_id' and table_type = 'BASE TABLE'
+"""
+
+
+def stored(person: Person) -> dict[str, list[dict[str, Any]]]:
+    """Every row of this person, by table."""
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        return {
+            table: [
+                row
+                for (row,) in db.execute(
+                    f"select to_jsonb(t) from gut_tracker.{table} t where user_id = %s",
+                    (person.id,),
+                )
+            ]
+            for (table,) in db.execute(TABLES_OF_USERS).fetchall()
+        }
+
+
+def someone_with_all_kinds_of_data(supabase: httpx.Client, app: TestClient) -> tuple[Person, str]:
+    """And the token of their assistant."""
+    person = sign_up(supabase)
+    rate(supabase, person, {"day": 2, "bloating": 2})
+    eat(supabase, person, {"day": 2, "foods": ["Onion"]})
+    log_days(supabase, person, "drinks", "had_at", {"day": 2, "kind": "coffee"})
+    save_check_in(app, person, "2026-03-04T08:00:00Z", 83.7, None)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    record_sleep(supabase, person, sleep(*NIGHT))
+    [meal] = stored(person)["meals"]
+    for name in (f"{meal['id']}.jpg", "never-saved.jpg"):
+        upload(supabase, f"{person.id}/{name}", person.headers).raise_for_status()
+    return person, connect(app, person)
+
+
+def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
+    revoked = []
+
+    async def revoke(_: GoogleHealth, token: str) -> None:
+        revoked.append(token)
+
+    monkeypatch.setattr(GoogleHealth, "revoke", revoke)
+    # So that listing takes more than one page.
+    monkeypatch.setattr("main.PHOTOS_AT_ONCE", 1)
+    owner, token = someone_with_all_kinds_of_data(supabase, app)
+    other, others_token = someone_with_all_kinds_of_data(supabase, app)
+    rows, others_rows = stored(owner), stored(other)
+    assert [table for table, found in rows.items() if not found] == [], "fill in the new table"
+
+    export = app.get("/api/export/everything", headers=owner.headers).raise_for_status()
+    archive = ZipFile(io.BytesIO(export.content))
+    data = json.loads(archive.read("data.json"))
+    [google], [assistant] = rows.pop("google_health"), rows.pop("assistants")
+    assert data.pop("google_health") == {key: google[key] for key in ("refused", "imported_at")}
+    names = ("name", "approved_at", "connected")
+    assert data.pop("assistants") == [{key: assistant[key] for key in names}]
+    assert data == rows
+    photos = {name: archive.read(name) for name in archive.namelist() if name != "data.json"}
+    meal_photo = f"photos/{rows['meals'][0]['id']}.jpg"
+    assert photos == {meal_photo: IMAGE, "photos/never-saved.jpg": IMAGE}
+
+    app.delete("/api/everything", headers=owner.headers).raise_for_status()
+    assert [table for table, found in stored(owner).items() if found] == []
+    assert list_folder(supabase, owner.id, owner.headers) == []
+    assert revoked == ["google-token"]
+    assert call_tool(app, token, "read_suspects").status_code == 401
+
+    assert stored(other) == others_rows
+    assert len(list_folder(supabase, other.id, other.headers)) == 2
+    assert call_tool(app, others_token, "read_suspects").status_code == 200
+
+
+def test_stranger_cannot_export_or_delete_what_the_owner_has(supabase, app, stranger):
+    owner, _ = someone_with_all_kinds_of_data(supabase, app)
+    before = stored(owner)
+
+    days = {"first_day": "-infinity", "last_day": "infinity"}
+    read = supabase.post("/rest/v1/rpc/log_of_days", json=days, headers=stranger)
+    assert read.status_code == 401 or not any(read.json().values())
+    supabase.post("/rest/v1/rpc/delete_everything", json={}, headers=stranger)
+    assert stored(owner) == before
 
 
 def test_api_refuses_a_session_that_signed_out(supabase, app):

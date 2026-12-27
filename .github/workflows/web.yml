@@ -8,7 +8,6 @@ on:
     paths: &paths
       - "web/**"
       - "supabase/**"
-      - "railway.toml"
       - ".dockerignore"
       - ".github/workflows/web.yml"
       - ".github/workflows/web-release.yml"

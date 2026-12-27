@@ -59,8 +59,7 @@ public class AndroidAppTest {
         open(entry);
     }
 
-    // Expected to fail until #15 shows the web app in the Android app.
-    @Test(expected = AssertionError.class)
+    @Test
     public void signingIn() {
         open(drawerEntry());
         UiObject2 signIn = phone.wait(Until.findObject(SIGN_IN), LOAD_MS);

@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">gut-tracker</string>
-    <string name="coming_soon">gut-tracker is being built. This app updates itself from Google Play.</string>
     <color name="icon_background">#1F6F5C</color>
     <string name="update_ready">A new version of the app is ready.</string>
     <string name="update_restart">Restart</string>

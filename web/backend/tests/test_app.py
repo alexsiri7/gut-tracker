@@ -102,6 +102,31 @@ def test_a_drink_supabase_does_not_store_is_not_reported_as_saved(client_for, su
         assert client.post("/api/drinks", json=drink, headers=BEARER).status_code == 503
 
 
+def test_suspects_with_enough_days_come_first_by_how_much_worse_their_days_were(client_for):
+    def suspect(name: str, with_it: tuple[int, int], without_it: tuple[int, int], too_few: bool):
+        return {
+            "name": name,
+            "bad_days_with": with_it[0],
+            "days_with": with_it[1],
+            "bad_days_without": without_it[0],
+            "days_without": without_it[1],
+            "too_few_days": too_few,
+        }
+
+    # As the database orders them. Rice has more bad days than onion, but as many without it.
+    rice = suspect("Rice", (10, 20), (4, 8), False)
+    onion = suspect("Onion", (5, 7), (5, 21), False)
+    salt = suspect("Salt", (28, 28), (0, 0), True)
+
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return httpx.Response(200, json=[rice, onion, salt])
+
+    with client_for(supabase) as client:
+        assert client.get("/api/suspects", headers=BEARER).json() == [onion, rice, salt]
+
+
 CHECK_IN = {
     "weight_kg": 83.7,
     "waist_cm": 94,

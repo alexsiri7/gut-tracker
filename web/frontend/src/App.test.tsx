@@ -324,6 +324,32 @@ test('when only gut checks fail to load, the log says so and drinks still count'
   expect(screen.getAllByRole('article')).toHaveLength(1)
 })
 
+test('suspects that could not be loaded are not called none, and can be loaded again', async () => {
+  let down = true
+  const cream = {
+    name: 'Cream',
+    bad_days_with: 1,
+    days_with: 2,
+    bad_days_without: 5,
+    days_without: 21,
+    too_few_days: true,
+  }
+  serverAnswers(async (path) => {
+    if (path !== '/api/suspects') return new Response('{}')
+    return down ? new Response('', { status: 503 }) : new Response(JSON.stringify([cream]))
+  })
+  open('/suspects', SESSION)
+  const retry = await button('Try again')
+  expect(screen.queryByText(/No suspects yet/)).toBeNull()
+  down = false
+  retry.click()
+  const suspect = within(await screen.findByRole('article', { name: 'Cream' }))
+  suspect.getByText(/1 of 2 days with$/)
+  suspect.getByText(/5 of 21 days without$/)
+  suspect.getByText(/too few days/i)
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+})
+
 test('a log that could not be loaded is not called empty', async () => {
   serverAnswers(async (path) =>
     path.startsWith('/api/gut-checks') ? new Response('', { status: 503 }) : new Response('[]'),
@@ -542,6 +568,8 @@ function openTodayWith(meal: object) {
     if (init.method === 'DELETE') changes.push([path])
     if (path.startsWith('/api/drinks')) return new Response(JSON.stringify([COFFEE]))
     if (path.startsWith('/api/meals?')) return new Response(JSON.stringify([meal]))
+    // No photo: Vitest cannot make an object URL from a jsdom Blob, which this body can become.
+    if (path === '/api/meals/m1/photo') return new Response('', { status: 404 })
     return new Response(path === '/api/me' ? '{}' : '[]')
   })
   open('/', SESSION)

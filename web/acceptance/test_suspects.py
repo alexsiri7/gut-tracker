@@ -2,14 +2,11 @@
 
 from datetime import timedelta
 
-import pytest
-
 from clock import at
 from phone import SHORT_SLEEP, Suspect
 from stand_ins import Night
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#10")
 def test_short_nights(phone, google):
     short, long = range(10, 5, -1), range(5, 0, -1)
     unknown = 14

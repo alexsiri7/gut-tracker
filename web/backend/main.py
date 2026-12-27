@@ -492,6 +492,41 @@ async def list_nights(day: date, db: Db) -> list[Night]:
     return response.json()
 
 
+class Suspect(BaseModel):
+    """Counts are of rated days. A bad day is one that was bad itself or had a bad day after it."""
+
+    name: str
+    bad_days_with: int
+    days_with: int
+    bad_days_without: int
+    days_without: int
+    too_few_days: bool
+
+
+@signed_in.get("/suspects")
+async def list_suspects(db: Db) -> list[Suspect]:
+    """Those with enough days first, by how much more often days with them were bad."""
+    response = await db.ask(
+        "GET",
+        "suspects",
+        params={
+            "select": ",".join(Suspect.model_fields),
+            "order": "too_few_days,days_with.desc,name",
+        },
+    )
+    suspects = [Suspect(**row) for row in response.json()]
+    enough = [suspect for suspect in suspects if not suspect.too_few_days]
+    too_few = [suspect for suspect in suspects if suspect.too_few_days]
+    return sorted(enough, key=difference, reverse=True) + too_few
+
+
+def difference(suspect: Suspect) -> float:
+    """How much more often days with it were bad. Needs days without it, so not for too few days."""
+    return (
+        suspect.bad_days_with / suspect.days_with - suspect.bad_days_without / suspect.days_without
+    )
+
+
 class WebApp(StaticFiles):
     """The built frontend. Unknown pages get the app, which routes them itself."""
 

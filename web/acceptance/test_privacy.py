@@ -70,7 +70,6 @@ def test_photo_recognised(new_phone, recognition, google, photo):
         assert not image.getexif().get_ifd(0x8825), "the photo still says where it was taken"
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#11")
 def test_unapproved_connection(address):
     headers = {"Accept": "application/json, text/event-stream"}
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -80,7 +79,6 @@ def test_unapproved_connection(address):
         assert response.status_code == 401
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="#11")
 def test_access_revoked(phone, assistant):
     assistant.connect(phone)
     assert not assistant.is_refused()

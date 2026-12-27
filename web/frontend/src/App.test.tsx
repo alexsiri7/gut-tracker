@@ -95,6 +95,61 @@ test('a sign-in that cannot start says why', async () => {
   expect((await screen.findByRole('alert')).textContent).toContain('unavailable')
 })
 
+test('signing in from the page an assistant opened comes back to it', async () => {
+  const query = '?client_id=c&redirect_uri=r&code_challenge=x'
+  const asked = { name: 'Claude', returns_to: 'claude.example' }
+  const fetch = serverAnswers(
+    async (path) =>
+      new Response(path.startsWith('/api/assistants') ? JSON.stringify(asked) : '[]'),
+  )
+  open(`/approve-assistant${query}`, null, {
+    signInWithOAuth: async () => ({
+      data: { provider: 'google', url: 'https://google.example' },
+      error: null,
+    }),
+  })
+  ;(await screen.findByRole('button', { name: 'Sign in with Google' })).click()
+  cleanup()
+
+  open('/', SESSION)
+  await button('Approve')
+  screen.getByText('claude.example')
+  expect(fetch.mock.calls.map(([path]) => path)).toContain(`/api/assistants/request${query}`)
+  cleanup()
+
+  open('/', SESSION)
+  await screen.findByRole('heading', { name: 'Today' })
+})
+
+test('an approval that fails says so and can be repeated', async () => {
+  serverAnswers(async (_path, init) =>
+    init.method === 'POST'
+      ? new Response('{}', { status: 503 })
+      : new Response(JSON.stringify({ name: 'Claude', returns_to: 'claude.example' })),
+  )
+  open('/approve-assistant?client_id=c', SESSION)
+  ;(await button('Approve')).click()
+  await screen.findByRole('alert')
+  await button('Approve')
+})
+
+test('an assistant that could not be revoked stays listed and says so', async () => {
+  const assistant = { id: 'a1', name: 'Claude', approved_at: '2026-03-01T08:10:00Z' }
+  let revoked = false
+  serverAnswers(async (path, init) => {
+    if (init.method === 'DELETE') return new Response('{}', { status: revoked ? 200 : 503 })
+    if (path === '/api/assistants') return new Response(JSON.stringify(revoked ? [] : [assistant]))
+    return new Response('{}')
+  })
+  open('/settings', SESSION)
+  ;(await button('Revoke Claude')).click()
+  expect((await screen.findByRole('alert')).textContent).toContain('Claude could not be revoked')
+  revoked = true
+  ;(await button('Revoke Claude')).click()
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke Claude' })).toBeNull())
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 test('signed in, both tabs show', async () => {
   const fetch = serverWithDrinks(() => new Response('[]'))
   open('/', SESSION)
@@ -170,7 +225,9 @@ test('after a tap whose result cannot be loaded, undo waits for the log', async 
 })
 
 test('an answer the user did not ask Google for is not used', async () => {
-  const fetch = serverAnswers(async () => new Response('{}'))
+  const fetch = serverAnswers(
+    async (path) => new Response(path === '/api/assistants' ? '[]' : '{}'),
+  )
   open('/settings?state=forged&code=someone-elses', SESSION)
   expect((await screen.findByRole('alert')).textContent).toContain('could not be connected')
   await screen.findByRole('heading', { name: 'Google Health' })
@@ -507,6 +564,7 @@ const NOTHING_RECOGNISED = {
   unchecked_foods: [],
   unchecked_ingredients: [],
   unconfirmed_ingredients: [],
+  unchecked_name_or_portion: false,
   awaiting_recognition: false,
   removed_items: [],
 }
@@ -593,6 +651,27 @@ test('undo removes a tapped coffee that is later than the one of a meal', async 
   const changes = openTodayWith({ ...MEAL, eaten_at, foods: ['Coffee'], coffees: 1, glasses_of_water: 0 })
   ;(await button('Undo coffee')).click()
   await waitFor(() => expect(changes).toEqual([['/api/drinks/c1']]))
+})
+
+test('a recognised name or portion alone is not checked until the user accepts it', async () => {
+  const meal = { ...MEAL, portion: 'large', unchecked_name_or_portion: true }
+  const changes = openTodayWith({ ...meal, coffees: 0, glasses_of_water: 0 })
+  const accept = await button('Looks right: Soup')
+  screen.getByText('Not checked')
+  accept.click()
+  await waitFor(() => expect(changes).toHaveLength(1))
+  const { id: _id, ...details } = { ...meal, unchecked_name_or_portion: false }
+  expect(changes).toEqual([['/api/meals/m1', details]])
+})
+
+test('undo leaves a recognised name or portion unchecked', async () => {
+  const eaten_at = '2026-03-01T09:00:00Z'
+  const meal = { ...MEAL, eaten_at, unchecked_foods: ['Coffee'], unchecked_name_or_portion: true }
+  const changes = openTodayWith({ ...meal, coffees: 1, glasses_of_water: 0 })
+  ;(await button('Undo coffee')).click()
+  await waitFor(() => expect(changes).toHaveLength(1))
+  const { id: _id, ...details } = { ...meal, unchecked_foods: [] }
+  expect(changes).toEqual([['/api/meals/m1', details]])
 })
 
 test('a corrected meal the server refuses after the user left says so', async () => {

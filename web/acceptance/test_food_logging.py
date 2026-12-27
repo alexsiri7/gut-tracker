@@ -108,6 +108,29 @@ def test_saved_before_recognition_ends(phone, recognition, photo):
     phone.eventually(foods_filled_in)
 
 
+def test_name_and_portion_filled_in_later_are_not_checked(phone, recognition, photo):
+    recognition.sees(Dish("Oat bowl", portion="large", foods=("Oats",)))
+    recognition.hold()
+    phone.take_photo(photo)
+    phone.add_food("Oats")
+    phone.save()
+    recognition.finish()
+
+    meal = phone.entries
+
+    def marked():
+        expect(meal).to_contain_text("Oat bowl")
+        expect(phone.not_checked(meal)).to_be_visible()
+
+    phone.eventually(marked)
+
+    phone.accept_foods(meal)
+    expect(phone.not_checked(meal)).to_be_hidden()
+    phone.open_today()
+    expect(meal).to_contain_text("Oat bowl")
+    expect(phone.not_checked(meal)).to_be_hidden()
+
+
 def test_edited_before_recognition_ends(phone, recognition, photo):
     recognition.sees(CURRY)
 

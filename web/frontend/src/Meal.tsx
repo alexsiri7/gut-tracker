@@ -22,6 +22,8 @@ type MealDetails = {
   unchecked_ingredients: string[]
   /** Likely, but a photo cannot show them. They do not count as eaten. */
   unconfirmed_ingredients: string[]
+  /** The name or the portion was recognised, and the user has not looked at it yet. */
+  unchecked_name_or_portion: boolean
   /** Saved before its photo was recognised, which fills it in later. */
   awaiting_recognition: boolean
   /** What the user removed while awaiting recognition, which does not restore it. */
@@ -72,6 +74,7 @@ export function NewMeal({ photo, ...props }: Props & { photo: File }) {
     unchecked_foods: [],
     unchecked_ingredients: [],
     unconfirmed_ingredients: [],
+    unchecked_name_or_portion: false,
     awaiting_recognition: false,
     removed_items: [],
     coffees: 0,
@@ -229,6 +232,7 @@ function MealForm(
       unchecked_foods: [],
       unchecked_ingredients: [],
       unconfirmed_ingredients: newItems(questions, allIngredients, []),
+      unchecked_name_or_portion: false,
       awaiting_recognition: awaiting,
       removed_items: awaiting ? removed : [],
     }
@@ -453,11 +457,13 @@ export function accepted(meal: Meal): Meal {
     ingredients: [...meal.ingredients, ...meal.unchecked_ingredients],
     unchecked_foods: [],
     unchecked_ingredients: [],
+    unchecked_name_or_portion: false,
   }
 }
 
 export function isUnchecked(meal: Meal): boolean {
-  return meal.unchecked_foods.length + meal.unchecked_ingredients.length > 0
+  const items = meal.unchecked_foods.length + meal.unchecked_ingredients.length
+  return items > 0 || meal.unchecked_name_or_portion
 }
 
 /** The request that replaces a saved meal with this one. */

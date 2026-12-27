@@ -73,10 +73,18 @@ address. Postgres and storage policies enforce that, not the backend, so:
   `drinks`. Go by that day, never by the server's date.
 - The table of a new kind of log entry goes into `sleep_import_start`: sleep is imported from the
   first entry of any kind.
-- Suspects are counted in the view `gut_tracker.suspects`. Whatever reports them reads it as
-  `list_suspects` does and never counts again, so that the counts are the same everywhere.
-- Only Postgres acts without a user: `pg_cron` runs `gut_tracker.refresh_sleep` every hour, which asks
-  Google for the sleep of everyone connected. Failures are warnings in the Postgres log.
+- The table of a new kind of log entry also goes into the function `read_log`, and from there into the
+  tool of that name in `web/backend/assistant_tools.py`.
+- Suspects are counted in the view `gut_tracker.suspects`. Whatever reports them reads it with
+  `web/backend/suspects.py` and never counts again, so that the counts are the same everywhere.
+- An AI assistant the user approved holds a token that is no Supabase session. It only works as the
+  argument of `read_log` and `read_suspects`, which act as its owner in a read-only transaction.
+  `gut_tracker.assistants` stores its hash. Deleting the row revokes it at once.
+- Requests without a session (`anon`) can use the schema, for those functions. So revoke every new
+  function from `public`: otherwise anyone can call it.
+- Only Postgres acts for a user who is not there. Besides what it does for assistants, `pg_cron` runs
+  `gut_tracker.refresh_sleep` every hour, which asks Google for the sleep of everyone connected.
+  Failures are warnings in the Postgres log.
 - Releases migrate before they deploy, so a migration must work with the version still running.
 
 ### Run and test locally
@@ -101,7 +109,9 @@ npm run dev
 Without the stack's variables `test_isolation.py` is skipped locally; in CI it fails instead. Google
 sign-in is not set up on the local stack. The app offers to connect Google Health only when the
 backend has `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET`, and recognises photos only
-when it has `REQUESTY_API_KEY`. Stop the stack with `npx supabase@3.8.0 stop`.
+when it has `REQUESTY_API_KEY`. Assistants connect to the built app, not to Vite's address: build the
+frontend and pass its `dist` to `create_app`, as `web/acceptance/conftest.py` does. Stop the stack with
+`npx supabase@3.8.0 stop`.
 
 ### Acceptance tests
 

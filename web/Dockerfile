@@ -15,4 +15,5 @@ COPY web/backend/ ./
 COPY --from=frontend /frontend/dist ./static
 RUN useradd --system app
 USER app
-CMD ["sh", "-c", "exec .venv/bin/uvicorn main:create_app --factory --host 0.0.0.0 --port ${PORT:-8000}"]
+# Only the proxy that ends TLS reaches this. Its headers give the app's own https address.
+CMD ["sh", "-c", "exec .venv/bin/uvicorn main:create_app --factory --host 0.0.0.0 --port ${PORT:-8000} --forwarded-allow-ips='*'"]

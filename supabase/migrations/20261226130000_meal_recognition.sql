@@ -3,6 +3,7 @@ alter table gut_tracker.meals
   add column unchecked_foods text[] not null default '{}',
   add column unchecked_ingredients text[] not null default '{}',
   add column unconfirmed_ingredients text[] not null default '{}',
+  add column unchecked_name_or_portion boolean not null default false,
   add column awaiting_recognition boolean not null default false,
   add column removed_items text[] not null default '{}',
   add check (gut_tracker.is_list_of_items(foods || unchecked_foods)),
@@ -16,6 +17,8 @@ comment on column gut_tracker.meals.unchecked_ingredients is
   'Seen in the photo by recognition, and not yet looked at by the user.';
 comment on column gut_tracker.meals.unconfirmed_ingredients is
   'Likely, but a photo cannot show them and the user has not confirmed them. Never count as eaten.';
+comment on column gut_tracker.meals.unchecked_name_or_portion is
+  'The name or the portion was recognised in the photo, and the user has not looked at it yet.';
 comment on column gut_tracker.meals.awaiting_recognition is
   'Saved before the photo was recognised, which still has to fill this meal in.';
 comment on column gut_tracker.meals.removed_items is
@@ -63,6 +66,9 @@ begin
   meal.unconfirmed_ingredients := gut_tracker.new_items(
     hidden, meal.ingredients || meal.unchecked_ingredients, meal.removed_items);
   update gut_tracker.meals set
+    unchecked_name_or_portion =
+      (meal.name is null and dish_name is not null)
+      or (meal.portion is null and dish_portion is not null),
     name = coalesce(meal.name, dish_name),
     portion = coalesce(meal.portion, dish_portion),
     unchecked_foods = meal.unchecked_foods,

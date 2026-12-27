@@ -1,5 +1,6 @@
 import logging
 import os
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date
@@ -9,21 +10,25 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
+from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
+import assistants
+import suspects
+from assistants import AccessRequest
 from auth import AccessToken, CurrentUser, User, current_user
+from database import Database, Db
 from google_health import AccessRefused, Google, GoogleHealth, Tokens
+from suspects import Suspect
 
 logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).parent
-# The Supabase projects are shared with other apps. This one's tables are here.
-SCHEMA = "gut_tracker"
 BUCKET = "gut-tracker-photos"
 
 # Every route that returns a user's data belongs on this router.
@@ -42,36 +47,6 @@ class NewDrink(BaseModel):
     kind: Literal["coffee", "water"]
     had_at: AwareDatetime
     utc_offset_minutes: UtcOffsetMinutes
-
-
-class Database:
-    """The tables, asked as the caller, so their policies decide what they reach."""
-
-    def __init__(self, request: Request, token: AccessToken) -> None:
-        self.supabase: httpx.AsyncClient = request.app.state.supabase
-        self.headers = {
-            "Authorization": f"Bearer {token}",
-            "Accept-Profile": SCHEMA,
-            "Content-Profile": SCHEMA,
-        }
-
-    async def ask(
-        self, method: str, table: str, headers: dict[str, str] | None = None, **options: Any
-    ) -> httpx.Response:
-        try:
-            response = await self.supabase.request(
-                method, f"/rest/v1/{table}", headers={**(headers or {}), **self.headers}, **options
-            )
-        except httpx.RequestError as error:
-            raise HTTPException(503) from error
-        if response.status_code == 401:
-            raise HTTPException(401)
-        if not response.is_success:
-            raise HTTPException(503)
-        return response
-
-
-Db = Annotated[Database, Depends()]
 
 
 @signed_in.get("/drinks")
@@ -367,39 +342,55 @@ async def list_nights(day: date, db: Db) -> list[Night]:
     return response.json()
 
 
-class Suspect(BaseModel):
-    """Counts are of rated days. A bad day is one that was bad itself or had a bad day after it."""
-
-    name: str
-    bad_days_with: int
-    days_with: int
-    bad_days_without: int
-    days_without: int
-    too_few_days: bool
-
-
 @signed_in.get("/suspects")
 async def list_suspects(db: Db) -> list[Suspect]:
-    """Those with enough days first, by how much more often days with them were bad."""
+    response = await db.ask("GET", "suspects", params=suspects.QUERY)
+    return suspects.most_suspect_first(response.json())
+
+
+class AskingAssistant(BaseModel):
+    name: str
+    returns_to: str
+
+
+@signed_in.get("/assistants/request")
+async def describe_access_request(asked: Annotated[AccessRequest, Query()]) -> AskingAssistant:
+    """Who asks for access, for the user to decide."""
+    return AskingAssistant(name=asked.client.client_name, returns_to=asked.returns_to)
+
+
+@signed_in.post("/assistants")
+async def approve_assistant(asked: AccessRequest, db: Db) -> dict[str, str]:
+    """Where to send the user, so that the assistant gets its code."""
+    code = secrets.token_urlsafe(32)
+    await db.ask("POST", "assistants", json=asked.approval(code))
+    return {"redirect_to": asked.answer(code)}
+
+
+class ConnectedAssistant(BaseModel):
+    id: UUID
+    name: str
+    approved_at: AwareDatetime
+
+
+@signed_in.get("/assistants")
+async def list_assistants(db: Db) -> list[ConnectedAssistant]:
+    """Those that can read the log, newest first."""
     response = await db.ask(
         "GET",
-        "suspects",
+        "assistants",
         params={
-            "select": ",".join(Suspect.model_fields),
-            "order": "too_few_days,days_with.desc,name",
+            "select": ",".join(ConnectedAssistant.model_fields),
+            "connected": "is.true",
+            "order": "approved_at.desc,id",
         },
     )
-    suspects = [Suspect(**row) for row in response.json()]
-    enough = [suspect for suspect in suspects if not suspect.too_few_days]
-    too_few = [suspect for suspect in suspects if suspect.too_few_days]
-    return sorted(enough, key=difference, reverse=True) + too_few
+    return response.json()
 
 
-def difference(suspect: Suspect) -> float:
-    """How much more often days with it were bad. Needs days without it, so not for too few days."""
-    return (
-        suspect.bad_days_with / suspect.days_with - suspect.bad_days_without / suspect.days_without
-    )
+@signed_in.delete("/assistants/{assistant_id}", status_code=204)
+async def revoke_assistant(assistant_id: UUID, db: Db) -> None:
+    await db.ask("DELETE", "assistants", params={"id": f"eq.{assistant_id}"})
 
 
 class WebApp(StaticFiles):
@@ -416,6 +407,8 @@ class WebApp(StaticFiles):
         response.headers["Cache-Control"] = (
             "public, max-age=31536000, immutable" if top == ("assets",) else "no-cache"
         )
+        # Otherwise another site could put the Approve button under the user's finger.
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
         return response
 
 
@@ -429,6 +422,8 @@ def create_app(
         raise ValueError("ALLOWED_EMAILS is empty, so nobody could use the app")
     version_file = HERE / "VERSION"
     version = version_file.read_text().strip() if version_file.exists() else "dev"
+
+    mcp = assistants.McpEndpoint()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -445,7 +440,8 @@ def create_app(
                 os.environ.get("GOOGLE_HEALTH_CLIENT_ID"),
                 os.environ.get("GOOGLE_HEALTH_CLIENT_SECRET"),
             )
-            yield
+            async with mcp.sessions.run():
+                yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
@@ -458,6 +454,8 @@ def create_app(
         return {"supabaseUrl": supabase_url, "supabasePublishableKey": publishable_key}
 
     app.include_router(signed_in)
+    app.include_router(assistants.oauth)
+    app.router.routes.append(Route(assistants.MCP_PATH, mcp))
     # In development Vite serves the frontend and there is no build here.
     if static.is_dir():
         app.mount("/", WebApp(directory=static))

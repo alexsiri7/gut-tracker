@@ -2,7 +2,7 @@
 name = "gut-tracker-web"
 version = "0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["fastapi", "httpx", "uvicorn"]
+dependencies = ["fastapi", "httpx", "mcp>=2.4.1", "python-multipart", "uvicorn"]
 
 [dependency-groups]
 dev = ["psycopg[binary]", "pytest", "ruff"]

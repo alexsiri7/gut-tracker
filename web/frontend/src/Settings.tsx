@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Send } from './App'
+import { Assistants } from './Assistants'
 import {
   askGoogle,
   getGoogleHealth,
@@ -15,6 +16,10 @@ export function Settings({ send }: { send: Send }) {
       <section className="setting">
         <h2>Google Health</h2>
         <GoogleHealthSetting send={send} />
+      </section>
+      <section className="setting">
+        <h2>AI assistants</h2>
+        <Assistants send={send} />
       </section>
     </>
   )

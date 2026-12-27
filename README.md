@@ -159,12 +159,13 @@ One-time setup:
 1. In each of the two shared Supabase projects, staging and production, add `gut_tracker` to the
    exposed schemas of the Data API, and that environment's app address to the allowed redirects.
    Leave the Site URL and the other apps' settings as they are.
-2. Google sign-in must be enabled in both projects. Where it is not, give the project a Google OAuth
-   web client that has its `https://<project ref>.supabase.co/auth/v1/callback` address.
+2. Google sign-in must be enabled in the production project, and "Confirm email" must be on in both.
+   Staging proves that a release migrates, starts and answers; signing in there needs a Google OAuth
+   web client with the address `https://<project ref>.supabase.co/auth/v1/callback`.
 3. Create one Railway project with a `web` service and `staging` and `production` environments, and
    turn off deploy on push.
-4. Create the Doppler project `gut-tracker` with configs `stg` and `prd`, separate from
-   `shared`/`stg_gut_tracker`. Each holds `RAILWAY_TOKEN` (a project token for that environment),
+4. In the Doppler project `shared`, create one branch config for staging and one for production,
+   separate from `stg_gut_tracker`, which holds the Android key. Each holds `RAILWAY_TOKEN` (a project token for that environment),
    `SUPABASE_DB_URL` (session pooler, port 5432), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
    `ALLOWED_EMAILS` and `APP_URL`. Copy `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
    `ALLOWED_EMAILS` to the Railway environment. Store a service token for each config as the GitHub

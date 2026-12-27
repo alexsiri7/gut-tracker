@@ -15,6 +15,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPackageManager;
 
@@ -23,7 +24,7 @@ import org.robolectric.shadows.ShadowPackageManager;
 public class MainActivityTest {
 
     @Test
-    public void opensTheWebAppAndCloses() throws Exception {
+    public void asksPlayThenOpensTheWebAppAndCloses() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         ComponentName browser = new ComponentName("browser", "browser.Main");
         IntentFilter pages = new IntentFilter(Intent.ACTION_VIEW);
@@ -36,7 +37,11 @@ public class MainActivityTest {
         packages.addIntentFilterForActivity(browser, pages);
 
         Intent drawer = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        MainActivity activity = Robolectric.buildActivity(MainActivity.class, drawer).setup().get();
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class, drawer).create();
+        MainActivity activity = controller.get();
+        assertNull(Shadows.shadowOf(activity).peekNextStartedActivity());
+
+        controller.start().resume().visible();
         ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS);
 
         Intent opened = Shadows.shadowOf(activity).getNextStartedActivity();

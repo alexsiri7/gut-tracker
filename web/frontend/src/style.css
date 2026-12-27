@@ -309,13 +309,14 @@ dialog::backdrop {
   margin: 1rem 0;
 }
 
-.meal label {
+.meal > label,
+.add-item label {
   display: block;
   margin-top: 1rem;
   font-weight: 600;
 }
 
-.meal input {
+.meal input:not([type='radio']) {
   width: 100%;
   min-width: 0;
   min-height: 48px;
@@ -340,6 +341,20 @@ dialog::backdrop {
 
 .add-item button {
   min-height: 48px;
+}
+
+.question {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}
+
+.question span {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .items {

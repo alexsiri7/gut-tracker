@@ -289,6 +289,9 @@ def test_a_week_keeps_its_last_check_in(supabase, app):
         {"foods": [None]},
         {"ingredients": ["x" * 101]},
         {"ingredients": ["x"] * 51},
+        {"foods": ["x"] * 50, "unchecked_foods": ["x"]},
+        {"ingredients": ["x"] * 50, "unconfirmed_ingredients": ["x"]},
+        {"portion": "huge"},
     ],
 )
 def test_the_table_refuses_a_meal_the_app_could_not_read(supabase, owner, details):
@@ -299,6 +302,19 @@ def test_the_table_refuses_a_meal_the_app_could_not_read(supabase, owner, detail
     supabase.post(
         "/rest/v1/meals", json={**row, **largest}, headers=owner.headers
     ).raise_for_status()
+
+
+NOTHING_RECOGNISED = {
+    "portion": None,
+    "unchecked_foods": [],
+    "unchecked_ingredients": [],
+    "unconfirmed_ingredients": [],
+    "unchecked_name_or_portion": False,
+    "awaiting_recognition": False,
+    "removed_items": [],
+    "coffees": 0,
+    "glasses_of_water": 0,
+}
 
 
 def test_stranger_cannot_read_add_or_replace_meals(supabase, app, stranger):
@@ -312,6 +328,7 @@ def test_stranger_cannot_read_add_or_replace_meals(supabase, app, stranger):
         "eaten_at": "2026-01-01T23:15:00Z",
         "utc_offset_minutes": 60,
     }
+    stored = {"id": meal_id, **meal, **NOTHING_RECOGNISED}
 
     def log() -> list[dict]:
         response = app.get("/api/meals", params={"day": "2026-01-02"}, headers=owner.headers)
@@ -321,7 +338,7 @@ def test_stranger_cannot_read_add_or_replace_meals(supabase, app, stranger):
     for _ in range(2):
         app.put(f"{address}/photo", content=IMAGE, headers=owner.headers).raise_for_status()
         app.put(address, json=meal, headers=owner.headers).raise_for_status()
-    assert log() == [{"id": meal_id, **meal}]
+    assert log() == [stored]
     assert app.get(f"{address}/photo", headers=owner.headers).content == IMAGE
 
     assert app.get(address, headers=stranger).status_code in (401, 404)
@@ -334,7 +351,100 @@ def test_stranger_cannot_read_add_or_replace_meals(supabase, app, stranger):
     supabase.patch(
         "/rest/v1/meals", params={"id": f"eq.{meal_id}"}, json={"name": "Mine"}, headers=stranger
     )
-    assert log() == [{"id": meal_id, **meal}]
+    assert log() == [stored]
+
+
+def test_a_late_result_keeps_what_the_user_did_and_counts_once(supabase, stranger):
+    owner = sign_up(supabase)
+    meal_id = str(uuid.uuid4())
+    row = {
+        "id": meal_id,
+        "foods": ["naan"],
+        "ingredients": ["Milk"],
+        "eaten_at": "2026-01-03T08:00:00Z",
+        "utc_offset_minutes": 0,
+        "awaiting_recognition": True,
+        "removed_items": ["Rice", "onion"],
+    }
+    supabase.post("/rest/v1/meals", json=row, headers=owner.headers).raise_for_status()
+
+    def stored() -> dict[str, Any]:
+        response = supabase.get("/rest/v1/meals", headers=owner.headers)
+        [meal] = response.raise_for_status().json()
+        return meal
+
+    def record(headers: dict[str, str], name: str, foods: list[str]) -> httpx.Response:
+        dish = {
+            "meal_id": meal_id,
+            "dish_name": name,
+            "dish_portion": "large",
+            "dish_foods": foods,
+            "visible": ["milk", "Onion", "Cream"],
+            "hidden": ["cream", "Garlic"],
+        }
+        return supabase.post("/rest/v1/rpc/record_recognition", json=dish, headers=headers)
+
+    before = stored()
+    record(stranger, "Mine", ["Stolen"])
+    assert stored() == before
+
+    foods = ["Curry", "rice", "Naan", "Coffee", "Coffee"]
+    record(owner.headers, "Curry", foods).raise_for_status()
+    after = stored()
+    assert (
+        after.items()
+        >= {
+            "name": "Curry",
+            "portion": "large",
+            "foods": ["naan"],
+            "ingredients": ["Milk"],
+            "unchecked_foods": ["Curry", "Coffee", "Coffee"],
+            "unchecked_ingredients": ["Cream"],
+            "unconfirmed_ingredients": ["Garlic"],
+            "unchecked_name_or_portion": True,
+            "awaiting_recognition": False,
+            "coffees": 2,
+        }.items()
+    )
+    record(owner.headers, "Late", ["Late"]).raise_for_status()
+    assert stored() == after
+
+
+@pytest.mark.parametrize(
+    ("entered", "unchecked"),
+    [
+        ({}, True),
+        ({"name": "Porridge"}, True),
+        ({"portion": "small"}, True),
+        ({"name": "Porridge", "portion": "small"}, False),
+    ],
+)
+def test_a_late_name_or_portion_alone_is_unchecked(supabase, owner, entered, unchecked):
+    meal_id = str(uuid.uuid4())
+    row = {
+        "id": meal_id,
+        "foods": ["Oats"],
+        "eaten_at": "2026-01-03T08:00:00Z",
+        "utc_offset_minutes": 0,
+        "awaiting_recognition": True,
+        **entered,
+    }
+    supabase.post("/rest/v1/meals", json=row, headers=owner.headers).raise_for_status()
+    dish = {
+        "meal_id": meal_id,
+        "dish_name": "Oat bowl",
+        "dish_portion": "large",
+        "dish_foods": ["Oats"],
+        "visible": [],
+        "hidden": [],
+    }
+    supabase.post(
+        "/rest/v1/rpc/record_recognition", json=dish, headers=owner.headers
+    ).raise_for_status()
+    stored = supabase.get("/rest/v1/meals", params={"id": f"eq.{meal_id}"}, headers=owner.headers)
+    [meal] = stored.raise_for_status().json()
+    assert meal["unchecked_foods"] == []
+    assert meal["unchecked_name_or_portion"] is unchecked
 
 
 def sleep(start: str, end: str, *, offset: str = "0s", minutes: int = 440, **metadata: Any) -> dict:

@@ -58,6 +58,15 @@ address. Postgres and storage policies enforce that, not the backend, so:
   the user's session. Never make public or signed URLs: they work for anyone who has the link.
 - A meal's photo is `<user id>/<meal id>.jpg`. The phone shrinks and re-encodes it before the upload,
   which also removes the location stored in it.
+- A meal's `foods` and `ingredients` hold only what the user entered or accepted. What recognition
+  added after the save is in `unchecked_foods` and `unchecked_ingredients` until the user accepts it.
+  `unconfirmed_ingredients` are likely ones that a photo cannot show: never count them as eaten.
+- A coffee or glass of water in a meal counts like a tapped one. Read `coffees` and
+  `glasses_of_water` of `meals` for them; the database counts the foods called `Coffee` or `Water`.
+- Recognition (`web/backend/recognition.py`) sends the photo and a fixed prompt to Requesty, in the
+  EU, and nothing else. Never add anything about the user, the meal or the log.
+- A meal saved before its photo was recognised has `awaiting_recognition`. The backend fills it in
+  after the save, with the user's token. If that fails, it tries again when the user opens Today.
 - The backend passes the user's own token, or the assistant's, on to Supabase. It never holds a
   service-role key.
 - Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`. The one
@@ -108,9 +117,10 @@ npm run dev
 
 Without the stack's variables `test_isolation.py` is skipped locally; in CI it fails instead. Google
 sign-in is not set up on the local stack. The app offers to connect Google Health only when the
-backend has `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET`. Assistants connect to the
-built app, not to Vite's address: build the frontend and pass its `dist` to `create_app`, as
-`web/acceptance/conftest.py` does. Stop the stack with `npx supabase@3.8.0 stop`.
+backend has `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET`, and recognises photos only
+when it has `REQUESTY_API_KEY`. Assistants connect to the built app, not to Vite's address: build the
+frontend and pass its `dist` to `create_app`, as `web/acceptance/conftest.py` does. Stop the stack with
+`npx supabase@3.8.0 stop`.
 
 ### Acceptance tests
 
@@ -140,7 +150,6 @@ The specs leave some things open, which the tests had to choose or leave to the 
   and values are in `assistant.py`. If the app does something differently, change it there, not in
   the tests.
 - An entry's time comes from the phone's clock. The tests set that clock to log on earlier days.
-- #8 fills in `Recognition.reply` in `stand_ins.py`, in the format of the service it chooses.
 - `refresh_sleep` in `conftest.py` runs what `pg_cron` runs every hour, with the database's requests
   sent to the stand-ins. It refreshes the users of other tests too: for them the Google stand-in
   answers 503, which must not end their connection or stop the refresh.
@@ -169,7 +178,9 @@ One-time setup:
    `SUPABASE_DB_URL` (session pooler, port 5432), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
    `ALLOWED_EMAILS` and `APP_URL`. Copy `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
    `ALLOWED_EMAILS` to the Railway environment. Store a service token for each config as the GitHub
-   secrets `DOPPLER_TOKEN_WEB_STG` and `DOPPLER_TOKEN_WEB_PRD`.
+   secrets `DOPPLER_TOKEN_WEB_STG` and `DOPPLER_TOKEN_WEB_PRD`. For photo recognition, add a
+   [Requesty](https://www.requesty.ai/) key as `REQUESTY_API_KEY` to both configs and copy it to the
+   Railway environment too. Without it, meals are filled in by hand.
 5. Run the workflow by hand and confirm that both smoke tests pass.
 6. Install the app from Chrome on the phone, sign in, see both tabs, and sign out.
 7. For sleep, do this once for staging and once for production:

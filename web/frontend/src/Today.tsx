@@ -4,7 +4,15 @@ import type { Send } from './App'
 import { clockText, dayText, localDay } from './days'
 import { getList } from './getList'
 import { gutCheckLines, type SavedGutCheck } from './GutCheck'
-import { type Meal, MealPhoto, type SavedElsewhere } from './Meal'
+import {
+  accepted,
+  isUnchecked,
+  type Meal,
+  MealPhoto,
+  mealRequest,
+  RECOGNITION_TIMEOUT,
+  type SavedElsewhere,
+} from './Meal'
 import { Sleep } from './Sleep'
 import { useLoadWhenShown } from './useLoadWhenShown'
 import { GpSuggestion } from './WeeklyCheckIn'
@@ -37,7 +45,7 @@ export function Today(props: {
   const navigate = useNavigate()
   const savedElsewhere: SavedElsewhere | null = useLocation().state
   const [log, setLog] = useState<Log>()
-  const [failed, setFailed] = useState({ drinks: false, any: false })
+  const [failed, setFailed] = useState({ drinks: false, meals: false, any: false })
   const [changing, setChanging] = useState(false)
   const [unconfirmed, setUnconfirmed] = useState(false)
   const latestLoad = useRef(0)
@@ -53,7 +61,11 @@ export function Today(props: {
       getList<Meal>(send, `/api/meals?day=${day}`),
     ])
     if (thisLoad !== latestLoad.current) return newestLoad.current
-    setFailed({ drinks: !drinks, any: !drinks || !gutChecks || !checkIns || !meals })
+    setFailed({
+      drinks: !drinks,
+      meals: !meals,
+      any: !drinks || !gutChecks || !checkIns || !meals,
+    })
     setLog((shown) => {
       const kept = shown?.day === day ? shown : undefined
       return {
@@ -69,6 +81,17 @@ export function Today(props: {
   /** Ends when the newest load does, so that what is shown then includes what this one was for. */
   const load = useCallback(() => (newestLoad.current = loadOnce()), [loadOnce])
   useLoadWhenShown(load, savesAway)
+
+  /** Has the server fill in the meals that still await recognition, and shows the result. */
+  const finishRecognition = useCallback(async () => {
+    const response = await send('/api/meals/recognition', {
+      method: 'POST',
+      signal: AbortSignal.timeout(RECOGNITION_TIMEOUT),
+    })
+    const filledIn: string[] = response?.ok ? await response.json().catch(() => []) : []
+    if (filledIn.length > 0) await load()
+  }, [send, load])
+  useLoadWhenShown(finishRecognition, savesAway)
 
   async function change(path: string, init: RequestInit) {
     setChanging(true)
@@ -95,15 +118,23 @@ export function Today(props: {
   function undo(kind: Kind) {
     // Left open past midnight, the screen still shows drinks of a day that is over.
     if (log?.day !== localDay(new Date())) return void load()
-    const newest = log.drinks?.find((drink) => drink.kind === kind)
-    if (newest) void change(`/api/drinks/${newest.id}`, { method: 'DELETE' })
+    const drink = log.drinks?.find((drink) => drink.kind === kind)
+    const meal = log.meals?.find((meal) => drinksIn(meal, kind) > 0)
+    if (meal && (!drink || Date.parse(meal.eaten_at) > Date.parse(drink.had_at))) {
+      void change(...mealRequest(withoutDrink(meal, kind)))
+    } else if (drink) void change(`/api/drinks/${drink.id}`, { method: 'DELETE' })
   }
 
-  const count = (kind: Kind) => log?.drinks?.filter((drink) => drink.kind === kind).length
+  function count(kind: Kind) {
+    const tapped = log?.drinks?.filter((drink) => drink.kind === kind).length
+    if (tapped === undefined) return undefined
+    return (log?.meals ?? []).reduce((sum, meal) => sum + drinksIn(meal, kind), tapped)
+  }
   const coffees = count('coffee')
   const glasses = count('water')
-  // After a failed load the log may lack the last change, so undo could remove the wrong drink.
   const disabled = !log?.drinks || failed.drinks || changing
+  // After a failed load the log may lack the last change, so undo could remove the wrong drink.
+  const undoDisabled = disabled || !log?.meals || failed.meals
   const entries = log && newestFirst(log)
   const checkInDue = log?.checkIns && isDue(log.checkIns, log.day)
 
@@ -140,7 +171,7 @@ export function Today(props: {
           <button type="button" className="add" disabled={disabled} onClick={() => add('coffee')}>
             Add coffee
           </button>
-          <button type="button" disabled={disabled} onClick={() => undo('coffee')}>
+          <button type="button" disabled={undoDisabled} onClick={() => undo('coffee')}>
             Undo coffee
           </button>
         </section>
@@ -152,7 +183,7 @@ export function Today(props: {
           <button type="button" className="add" disabled={disabled} onClick={() => add('water')}>
             Add water
           </button>
-          <button type="button" disabled={disabled} onClick={() => undo('water')}>
+          <button type="button" disabled={undoDisabled} onClick={() => undo('water')}>
             Undo water
           </button>
         </section>
@@ -184,9 +215,19 @@ export function Today(props: {
           {meal && <MealPhoto send={send} meal={meal} />}
           <div className="what">
             {meal && <strong>{meal.name ?? 'Meal'}</strong>}
-            {lines.map((line) => (
-              <div key={line}>{line}</div>
+            {lines.map((line, position) => (
+              <div key={position}>{line}</div>
             ))}
+            {meal && isUnchecked(meal) && (
+              <button
+                type="button"
+                aria-label={`Looks right: ${meal.name ?? 'Meal'}`}
+                disabled={changing || failed.meals}
+                onClick={() => change(...mealRequest(accepted(meal)))}
+              >
+                Looks right
+              </button>
+            )}
           </div>
           <time dateTime={time}>{clockText(time)}</time>
           {meal && (
@@ -202,6 +243,37 @@ export function Today(props: {
       ))}
     </>
   )
+}
+
+function mealLines(meal: Meal): string[] {
+  const { foods, ingredients } = accepted(meal)
+  return [
+    foods.join(', '),
+    ingredients.join(', '),
+    ...meal.unconfirmed_ingredients.map((ingredient) => `${ingredient} (unconfirmed)`),
+    meal.portion ? `Portion: ${meal.portion}` : '',
+    meal.awaiting_recognition ? 'Foods not recognised yet' : '',
+    isUnchecked(meal) ? 'Not checked' : '',
+  ].filter(Boolean)
+}
+
+function drinksIn(meal: Meal, kind: Kind): number {
+  return kind === 'coffee' ? meal.coffees : meal.glasses_of_water
+}
+
+/** The meal with one such drink less. */
+function withoutDrink(meal: Meal, kind: Kind): Meal {
+  // The database counts the foods with this name, in any case.
+  const position = (foods: string[]) => foods.findIndex((food) => food.toLowerCase() === kind)
+  const list = position(meal.unchecked_foods) >= 0 ? 'unchecked_foods' : 'foods'
+  return {
+    ...meal,
+    [list]: meal[list].toSpliced(position(meal[list]), 1),
+    // Otherwise recognition would bring it back.
+    removed_items: meal.awaiting_recognition
+      ? [...meal.removed_items, NAMES[kind]]
+      : meal.removed_items,
+  }
 }
 
 type Entry = { id: string; time: string; lines: string[]; meal?: Meal }
@@ -224,7 +296,7 @@ function newestFirst({ day, drinks = [], gutChecks = [], checkIns = [], meals = 
     ...meals.map((meal) => ({
       id: meal.id,
       time: meal.eaten_at,
-      lines: [meal.foods.join(', '), meal.ingredients.join(', ')].filter(Boolean),
+      lines: mealLines(meal),
       meal,
     })),
   ]

@@ -71,7 +71,18 @@ class Recognition:
         return self.reply(self._dish)
 
     def reply(self, dish: Dish) -> Reply:
-        raise NotImplementedError("#8 chooses the service: say here how it describes a dish")
+        """The chat completion of the model that the app asks through Requesty."""
+        answer = {
+            "name": dish.name,
+            "portion": dish.portion,
+            "foods": [food for food in dish.foods if food not in ("Coffee", "Water")],
+            "coffees": dish.foods.count("Coffee"),
+            "glasses_of_water": dish.foods.count("Water"),
+            "visible_ingredients": dish.visible,
+            "hidden_ingredients": dish.hidden,
+        }
+        message = {"role": "assistant", "content": json.dumps(answer)}
+        return Reply(200, {"choices": [{"message": message, "finish_reason": "stop"}]})
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,6 @@
 -- AI assistants that the user approved to read the log over MCP. An assistant holds a random token
--- that the API does not know as a session: all it can do is go into the read functions below.
+-- that the API does not know as a session. It opens only the functions below that take a token: they
+-- give the owner's log, sleep and suspects, and the owner's id and email address.
 create table gut_tracker.assistants (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null default auth.uid() references auth.users on delete cascade,

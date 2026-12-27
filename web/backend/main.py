@@ -41,7 +41,8 @@ logger = logging.getLogger(__name__)
 HERE = Path(__file__).parent
 BUCKET = "gut-tracker-photos"
 
-# Every route that returns a user's data belongs on this router.
+# Every route that returns a user's data belongs on this router. The one exception is /mcp, where
+# assistants.McpEndpoint checks the assistant's token and that its owner is an allowed user.
 signed_in = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
 
 

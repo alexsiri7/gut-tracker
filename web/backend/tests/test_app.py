@@ -283,8 +283,20 @@ def test_an_assistant_gets_its_code_only_at_a_safe_address(client_for, redirect,
         assert approved.status_code == (200 if status == 201 else 422)
 
 
-def test_the_user_is_told_the_host_a_browser_would_go_to(client_for):
-    redirect = "https://evil.example\\@assistant.example/callback"
+@pytest.mark.parametrize(
+    ("redirect", "host", "address"),
+    [
+        (
+            "https://evil.example\\@assistant.example/callback",
+            "evil.example",
+            "https://evil.example/@assistant.example/callback",
+        ),
+        # Left as they are, these would lead to a page of the app itself.
+        ("https:claude.example", "claude.example", "https://claude.example/"),
+        ("https:/claude.example/cb", "claude.example", "https://claude.example/cb"),
+    ],
+)
+def test_the_browser_goes_to_the_host_the_user_is_told(client_for, redirect, host, address):
     with client_for(lambda _: httpx.Response(200, json={"id": "1", "email": "a@example.com"})) as c:
         client = c.post("/oauth/register", json={"client_name": "X", "redirect_uris": [redirect]})
         asked = {
@@ -293,7 +305,9 @@ def test_the_user_is_told_the_host_a_browser_would_go_to(client_for):
             "code_challenge": "c" * 43,
         }
         shown = c.get("/api/assistants/request", params=asked, headers=BEARER)
-        assert shown.json() == {"name": "X", "returns_to": "evil.example"}
+        assert shown.json() == {"name": "X", "returns_to": host}
+        approved = c.post("/api/assistants", json=asked, headers=BEARER)
+        assert approved.json()["redirect_to"].partition("?code=")[0] == address
         asked["redirect_uri"] = REDIRECT
         for refused in (
             c.get("/api/assistants/request", params=asked, headers=BEARER),
@@ -359,6 +373,23 @@ def test_an_assistant_reads_at_most_a_leap_year_at_once(client_for, last_day, re
 
     with client_for(supabase) as client:
         assert read_log(client, "2026-01-01", last_day)["isError"] is refused
+
+
+def test_a_failed_read_leaves_its_cause_but_no_token_in_the_log(client_for, caplog):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/assistant_owner"):
+            return owned_by("a@example.com")
+        token = json.loads(request.content)["token"]
+        proxy_status = {"Proxy-Status": "PostgREST; error=PGRST202"}
+        return httpx.Response(404, json={"message": token}, headers=proxy_status)
+
+    with client_for(supabase) as client:
+        failed = ask_mcp(client, "tools/call", name="read_suspects", arguments={})
+    assert failed.json()["result"]["isError"]
+    causes = [record.getMessage() for record in caplog.records if record.name == "database"]
+    assert len(causes) == 1
+    assert all(part in causes[0] for part in ("404", "read_suspects", "PGRST202"))
+    assert BEARER["Authorization"].split()[1] not in caplog.text
 
 
 @pytest.mark.parametrize("page", ["/", "/suspects", "/photos/someone/meal.jpg"])

@@ -11,6 +11,8 @@ to the web app needs no app release and Google sign-in works. Google refuses it 
   the version code (commit count of main), so installed copies update in place.
 - `web/frontend/public/.well-known/assetlinks.json` lists the upload key and every Play app signing
   key. If the key that signed the installed app is missing there, Chrome shows an address bar.
+- On a Chromebook, ChromeOS installs and opens the web app itself instead, because of
+  `web_manifest_url` in the manifest. There, Play alone updates the Android app.
 - The app asks about updates before it opens the web app, because Chrome covers it afterwards. A
   downloaded update waits for the next opening, which asks to restart.
 

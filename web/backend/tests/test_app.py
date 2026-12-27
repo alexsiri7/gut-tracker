@@ -283,8 +283,20 @@ def test_an_assistant_gets_its_code_only_at_a_safe_address(client_for, redirect,
         assert approved.status_code == (200 if status == 201 else 422)
 
 
-def test_the_user_is_told_the_host_a_browser_would_go_to(client_for):
-    redirect = "https://evil.example\\@assistant.example/callback"
+@pytest.mark.parametrize(
+    ("redirect", "host", "address"),
+    [
+        (
+            "https://evil.example\\@assistant.example/callback",
+            "evil.example",
+            "https://evil.example/@assistant.example/callback",
+        ),
+        # Left as they are, these would lead to a page of the app itself.
+        ("https:claude.example", "claude.example", "https://claude.example/"),
+        ("https:/claude.example/cb", "claude.example", "https://claude.example/cb"),
+    ],
+)
+def test_the_browser_goes_to_the_host_the_user_is_told(client_for, redirect, host, address):
     with client_for(lambda _: httpx.Response(200, json={"id": "1", "email": "a@example.com"})) as c:
         client = c.post("/oauth/register", json={"client_name": "X", "redirect_uris": [redirect]})
         asked = {
@@ -293,7 +305,9 @@ def test_the_user_is_told_the_host_a_browser_would_go_to(client_for):
             "code_challenge": "c" * 43,
         }
         shown = c.get("/api/assistants/request", params=asked, headers=BEARER)
-        assert shown.json() == {"name": "X", "returns_to": "evil.example"}
+        assert shown.json() == {"name": "X", "returns_to": host}
+        approved = c.post("/api/assistants", json=asked, headers=BEARER)
+        assert approved.json()["redirect_to"].partition("?code=")[0] == address
         asked["redirect_uri"] = REDIRECT
         for refused in (
             c.get("/api/assistants/request", params=asked, headers=BEARER),

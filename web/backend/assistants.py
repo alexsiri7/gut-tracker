@@ -111,8 +111,10 @@ class AccessRequest(BaseModel):
 
     def answer(self, code: str) -> str:
         query = {"code": code} if self.state is None else {"code": code, "state": self.state}
-        separator = "&" if "?" in self.redirect_uri else "?"
-        return f"{self.redirect_uri}{separator}{urlencode(query)}"
+        # Not as the assistant wrote it: the browser would take "https:host" for a page of this app.
+        address = str(parsed_redirect(self.redirect_uri))
+        separator = "&" if "?" in address else "?"
+        return f"{address}{separator}{urlencode(query)}"
 
 
 def provable(code: str, client_id: str, redirect_uri: str, code_challenge: str) -> str:

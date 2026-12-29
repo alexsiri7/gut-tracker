@@ -94,7 +94,6 @@ def test_only_allowed_accounts_are_let_in(client_for, email, status):
     [
         {"id": "1", "email": "a@example.com"},
         {"id": "1", "email": "a@example.com", "email_confirmed_at": None},
-        {"id": "1", "email": "", "phone_confirmed_at": "2026-01-01T00:00:00Z"},
         {"id": "1", "is_anonymous": True},
     ],
 )

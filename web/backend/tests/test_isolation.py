@@ -27,7 +27,7 @@ from fastapi.testclient import TestClient
 
 from database import SCHEMA
 from google_health import GoogleHealth
-from main import MOST_PHOTO_BYTES, create_app
+from main import MOST_PHOTO_BYTES, create_app, photo_name
 
 STACK = ("API_URL", "PUBLISHABLE_KEY", "DB_URL")
 if missing := [name for name in STACK if name not in os.environ]:
@@ -89,7 +89,7 @@ def upload(supabase: httpx.Client, path: str, headers: dict[str, str]) -> httpx.
 
 @pytest.fixture(scope="module")
 def photo(supabase: httpx.Client, owner: Person) -> str:
-    path = f"{owner.id}/meal.jpg"
+    path = f"{owner.id}/{photo_name(uuid.uuid4())}"
     upload(supabase, path, owner.headers).raise_for_status()
     return path
 
@@ -104,13 +104,37 @@ def photo(supabase: httpx.Client, owner: Person) -> str:
 )
 def test_storage_itself_takes_only_jpegs_up_to_the_limit(supabase, content, content_type, stored):
     person = sign_up(supabase)
+    name = photo_name(uuid.uuid4())
     response = supabase.post(
-        f"/storage/v1/object/gut-tracker-photos/{person.id}/file",
+        f"/storage/v1/object/gut-tracker-photos/{person.id}/{name}",
         content=content,
         headers={**person.headers, "Content-Type": content_type},
     )
     assert response.is_success is stored
-    assert list_folder(supabase, person.id, person.headers) == (["file"] if stored else [])
+    assert list_folder(supabase, person.id, person.headers) == ([name] if stored else [])
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "meal.jpg",
+        f"sub/{uuid.uuid4()}.jpg",
+        f"prefix-{uuid.uuid4()}.jpg",
+        f"{uuid.uuid4()}.jpg/extra",
+        f"{str(uuid.uuid4()).upper()}.jpg",
+    ],
+)
+def test_storage_refuses_names_the_app_never_writes(supabase, name):
+    person = sign_up(supabase)
+    assert upload(supabase, f"{person.id}/{name}", person.headers).is_client_error
+    assert list_folder(supabase, person.id, person.headers) == []
+
+
+def test_storage_refuses_upload_into_another_users_folder_with_own_id(supabase):
+    owner, other = sign_up(supabase), sign_up(supabase)
+    path = f"{owner.id}/{other.id}/{photo_name(uuid.uuid4())}"
+    assert upload(supabase, path, other.headers).is_client_error
+    assert list_folder(supabase, owner.id, owner.headers) == []
 
 
 def list_folder(supabase: httpx.Client, folder: str, headers: dict[str, str]) -> list[str]:
@@ -131,7 +155,7 @@ def sign_url(supabase: httpx.Client, photo: str, headers: dict[str, str]) -> htt
 def test_owner_reads_their_photo(supabase, owner, photo):
     response = supabase.get(f"/storage/v1/object/gut-tracker-photos/{photo}", headers=owner.headers)
     assert response.content == IMAGE
-    assert list_folder(supabase, owner.id, owner.headers) == ["meal.jpg"]
+    assert list_folder(supabase, owner.id, owner.headers) == [photo.rsplit("/", 1)[1]]
 
 
 @pytest.mark.parametrize(
@@ -147,12 +171,12 @@ def test_stranger_gets_nothing_from_a_photo_address(supabase, photo, stranger, a
 def test_stranger_cannot_list_sign_add_or_delete_photos(supabase, owner, photo, stranger):
     assert list_folder(supabase, owner.id, stranger) == []
     assert sign_url(supabase, photo, stranger).is_client_error
-    assert upload(supabase, f"{owner.id}/planted.jpg", stranger).is_client_error
+    assert upload(supabase, f"{owner.id}/{photo_name(uuid.uuid4())}", stranger).is_client_error
     delete = {"prefixes": [photo]}
     supabase.request(
         "DELETE", "/storage/v1/object/gut-tracker-photos", json=delete, headers=stranger
     )
-    assert list_folder(supabase, owner.id, owner.headers) == ["meal.jpg"]
+    assert list_folder(supabase, owner.id, owner.headers) == [photo.rsplit("/", 1)[1]]
 
 
 def test_tables_are_closed_until_granted(supabase, owner):
@@ -1250,6 +1274,9 @@ def stored(person: Person) -> dict[str, list[dict[str, Any]]]:
         }
 
 
+NEVER_SAVED_PHOTO = "00000000-0000-4000-8000-000000000001.jpg"
+
+
 def someone_with_all_kinds_of_data(supabase: httpx.Client, app: TestClient) -> tuple[Person, str]:
     """And the token of their assistant."""
     person = sign_up(supabase)
@@ -1262,7 +1289,7 @@ def someone_with_all_kinds_of_data(supabase: httpx.Client, app: TestClient) -> t
     ).raise_for_status()
     record_sleep(supabase, person, sleep(*NIGHT))
     [meal] = stored(person)["meals"]
-    for name in (f"{meal['id']}.jpg", "never-saved.jpg"):
+    for name in (f"{meal['id']}.jpg", NEVER_SAVED_PHOTO):
         upload(supabase, f"{person.id}/{name}", person.headers).raise_for_status()
     return person, connect(app, person)
 
@@ -1291,7 +1318,7 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
     assert data == rows
     photos = {name: archive.read(name) for name in archive.namelist() if name != "data.json"}
     meal_photo = f"photos/{rows['meals'][0]['id']}.jpg"
-    assert photos == {meal_photo: IMAGE, "photos/never-saved.jpg": IMAGE}
+    assert photos == {meal_photo: IMAGE, f"photos/{NEVER_SAVED_PHOTO}": IMAGE}
 
     app.delete("/api/everything", headers=owner.headers).raise_for_status()
     assert [table for table, found in stored(owner).items() if found] == []

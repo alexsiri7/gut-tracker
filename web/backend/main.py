@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -216,6 +217,9 @@ async def jpeg_body(request: Request) -> bytes:
 JpegBody = Annotated[bytes, Depends(jpeg_body)]
 
 
+PHOTO_NAME = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg")
+
+
 def photo_name(meal_id: UUID) -> str:
     return f"{meal_id}.jpg"
 
@@ -259,25 +263,31 @@ class Photos:
             return content
 
     async def names(self) -> list[str]:
-        """Every file name in the folder, also of a photo whose meal was never saved."""
+        """Every app-written photo name in the folder, also of one whose meal was never saved."""
         names: list[str] = []
-        while page := await self._page_of_names(len(names)):
-            names += page
+        offset = 0
+        while page := await self._page(offset):
+            offset += len(page)
+            names.extend(
+                entry["name"]
+                for entry in page
+                if entry.get("id") and PHOTO_NAME.fullmatch(entry["name"])
+            )
         return names
 
     async def delete_all(self) -> None:
-        while names := await self._page_of_names(0):
+        while page := await self._page(0):
             response = await self._ask(
                 "DELETE",
                 BUCKET,
-                json={"prefixes": [f"{self.folder}/{name}" for name in names]},
+                json={"prefixes": [f"{self.folder}/{entry['name']}" for entry in page]},
                 timeout=60,
             )
             # Storage lists what it deleted. If that is nothing, asking again would never end.
             if not response.is_success or not response.json():
                 raise HTTPException(503)
 
-    async def _page_of_names(self, offset: int) -> list[str]:
+    async def _page(self, offset: int) -> list[dict[str, Any]]:
         response = await self._ask(
             "POST",
             f"list/{BUCKET}",
@@ -290,7 +300,7 @@ class Photos:
         )
         if not response.is_success:
             raise HTTPException(503)
-        return [file["name"] for file in response.json()]
+        return response.json()
 
     async def _ask(
         self, method: str, path: str, headers: dict[str, str] | None = None, **options: Any

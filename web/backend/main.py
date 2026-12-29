@@ -678,6 +678,8 @@ def create_app(
         raise ValueError("ALLOWED_EMAILS is empty, so nobody could use the app")
     version_file = HERE / "VERSION"
     version = version_file.read_text().strip() if version_file.exists() else "dev"
+    address_file = HERE / "APP_URL"
+    address = address_file.read_text().strip().rstrip("/") if address_file.exists() else None
 
     mcp = assistants.McpEndpoint()
 
@@ -693,6 +695,7 @@ def create_app(
             app.state.supabase = supabase
             app.state.allowed_emails = allowed_emails
             app.state.checks = Checks()
+            app.state.address = address
             app.state.google_health = GoogleHealth(
                 google,
                 os.environ.get("GOOGLE_HEALTH_CLIENT_ID"),

@@ -11,7 +11,7 @@ from typing import Annotated, Any, Self
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, FastAPI, Form, Request
+from fastapi import APIRouter, FastAPI, Form, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import (
     AfterValidator,
@@ -32,6 +32,7 @@ from limits import Checks
 MCP_PATH = "/mcp"
 RESOURCE_METADATA = f"/.well-known/oauth-protected-resource{MCP_PATH}"
 MOST_REGISTRATION_BYTES = 16 * 1024
+NO_STORE = {"Cache-Control": "no-store"}
 
 # None of these addresses returns a user's data.
 oauth = APIRouter()
@@ -125,11 +126,16 @@ def provable(code: str, client_id: str, redirect_uri: str, code_challenge: str) 
 
 
 def own_address(request: Request) -> str:
-    return str(request.base_url).rstrip("/")
+    """The app's own address.
+
+    A release knows its address; only local runs take it from the request, which a client can choose.
+    """
+    return request.app.state.address or str(request.base_url).rstrip("/")
 
 
 @oauth.get(RESOURCE_METADATA)
-async def describe_resource(request: Request) -> dict[str, Any]:
+async def describe_resource(request: Request, response: Response) -> dict[str, Any]:
+    response.headers.update(NO_STORE)
     app = own_address(request)
     return {
         "resource": f"{app}{MCP_PATH}",
@@ -140,7 +146,8 @@ async def describe_resource(request: Request) -> dict[str, Any]:
 
 
 @oauth.get("/.well-known/oauth-authorization-server")
-async def describe_authorization(request: Request) -> dict[str, Any]:
+async def describe_authorization(request: Request, response: Response) -> dict[str, Any]:
+    response.headers.update(NO_STORE)
     app = own_address(request)
     return {
         "issuer": app,
@@ -198,9 +205,7 @@ async def exchange_code(
     if token is None:
         return oauth_error("invalid_grant")
     allowance.give_back()
-    return JSONResponse(
-        {"access_token": token, "token_type": "Bearer"}, headers={"Cache-Control": "no-store"}
-    )
+    return JSONResponse({"access_token": token, "token_type": "Bearer"}, headers=NO_STORE)
 
 
 class McpEndpoint:
@@ -222,7 +227,7 @@ class McpEndpoint:
         if token:
             challenge += ', error="invalid_token"'
         refusal = JSONResponse(
-            {"error": "unauthorized"}, 401, headers={"WWW-Authenticate": challenge}
+            {"error": "unauthorized"}, 401, headers={"WWW-Authenticate": challenge, **NO_STORE}
         )
         await refusal(scope, receive, send)
 

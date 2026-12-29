@@ -53,8 +53,11 @@ jobs:
       - name: Deploy to Railway
         env:
           RAILWAY_TOKEN: ${{ steps.doppler.outputs.RAILWAY_TOKEN }}
+          APP_URL: ${{ steps.doppler.outputs.APP_URL }}
         run: |
+          [ -n "$APP_URL" ] || { echo "::error::APP_URL is missing from Doppler."; exit 1; }
           echo "$RELEASE" > web/backend/VERSION
+          echo "$APP_URL" > web/backend/APP_URL
           npx --yes @railway/cli@5.91.2 up --ci --service web
       - name: Smoke test
         env:

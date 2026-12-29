@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Send } from './App'
 
-type AskingAssistant = { name: string; returns_to: string }
+/** The name is the assistant's own claim. Only the address is known to be true. */
+type AskingAssistant = { name: string; returns_to: string; return_address: string }
 
 /** Where an assistant sends the user to ask for access. The query says who asks. */
 export function ApproveAssistant({ send }: { send: Send }) {
@@ -54,16 +55,29 @@ export function ApproveAssistant({ send }: { send: Send }) {
       )}
       {typeof assistant === 'object' && (
         <div className="request">
-          <p>
-            An assistant that calls itself <strong>{assistant.name}</strong> asks to read your log.
-            Your answer goes to <strong>{assistant.returns_to}</strong>.
-          </p>
+          <p>An assistant asks to read your log.</p>
+          <dl>
+            <dt>If you approve, access goes to</dt>
+            <dd>
+              <strong>{assistant.returns_to}</strong>
+            </dd>
+            <dd>{assistant.return_address}</dd>
+            <dt>The name it gives itself, which has not been checked</dt>
+            <dd>
+              {/* Keeps characters that reverse text from reaching the words around the name. */}
+              <bdi>{assistant.name}</bdi>
+            </dd>
+          </dl>
           <p>
             It will be able to read everything you have logged and will log, your sleep, your
             suspects and your email address, until you revoke it in Settings. It cannot change
             anything.
           </p>
-          <p>Approve it only if you have just asked it to connect. Otherwise close this page.</p>
+          <p className="notice">
+            Anyone can make a link to this page and give any name. Approve only if you have just
+            asked your assistant to connect and you know the address above is its own. If someone
+            sent you here, close this page.
+          </p>
           {problem && <p role="alert">{problem}</p>}
           <button type="button" className="save" disabled={approving} onClick={approve}>
             Approve

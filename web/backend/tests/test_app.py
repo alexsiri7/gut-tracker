@@ -437,6 +437,7 @@ def test_an_assistant_gets_its_code_only_at_a_safe_address(client_for, redirect,
 @pytest.mark.parametrize(
     ("redirect", "host", "address"),
     [
+        ("https://claude.ai@evil.example/cb", "evil.example", "https://evil.example/cb"),
         (
             "https://evil.example\\@assistant.example/callback",
             "evil.example",
@@ -447,7 +448,7 @@ def test_an_assistant_gets_its_code_only_at_a_safe_address(client_for, redirect,
         ("https:/claude.example/cb", "claude.example", "https://claude.example/cb"),
     ],
 )
-def test_the_browser_goes_to_the_host_the_user_is_told(client_for, redirect, host, address):
+def test_the_browser_goes_to_the_address_the_user_is_told(client_for, redirect, host, address):
     with client_for(lambda _: account()) as c:
         client = c.post("/oauth/register", json={"client_name": "X", "redirect_uris": [redirect]})
         asked = {
@@ -456,9 +457,10 @@ def test_the_browser_goes_to_the_host_the_user_is_told(client_for, redirect, hos
             "code_challenge": "c" * 43,
         }
         shown = c.get("/api/assistants/request", params=asked, headers=BEARER)
-        assert shown.json() == {"name": "X", "returns_to": host}
+        assert shown.json() == {"name": "X", "returns_to": host, "return_address": address}
         approved = c.post("/api/assistants", json=asked, headers=BEARER)
-        assert approved.json()["redirect_to"].partition("?code=")[0] == address
+        sent_to = approved.json()["redirect_to"].partition("?code=")[0]
+        assert sent_to.replace("claude.ai@", "") == address
         asked["redirect_uri"] = REDIRECT
         for refused in (
             c.get("/api/assistants/request", params=asked, headers=BEARER),

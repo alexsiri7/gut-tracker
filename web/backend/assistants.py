@@ -8,7 +8,7 @@ import json
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from hashlib import sha256
 from typing import Annotated, Any, Self
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import APIRouter, FastAPI, Form, Request, Response
@@ -104,6 +104,15 @@ class AccessRequest(BaseModel):
     def returns_to(self) -> str:
         """The host that gets the code, for the user to judge."""
         return parsed_redirect(self.redirect_uri).host or ""
+
+    @property
+    def return_address(self) -> str:
+        """All of the address that gets the code, for the user to judge.
+
+        Without a user name, which can pose as the host: "https://claude.ai@evil.example".
+        """
+        address = urlsplit(str(parsed_redirect(self.redirect_uri)))
+        return address._replace(netloc=address.netloc.rpartition("@")[2]).geturl()
 
     def approval(self, code: str) -> dict[str, str]:
         """The row of gut_tracker.assistants that this code can be exchanged for access with."""

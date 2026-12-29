@@ -87,8 +87,8 @@ address. Postgres and storage policies enforce that, not the backend, so:
   take from the same allowance.
 - Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`. The one
   exception is `/mcp`, which takes no session: `McpEndpoint` in `web/backend/assistants.py` lets in
-  only a token of an assistant that was not revoked and whose owner is in `ALLOWED_EMAILS` with a
-  confirmed address.
+  only a token of an assistant that was not revoked, whose approval has not ended, and whose owner
+  is in `ALLOWED_EMAILS` with a confirmed address.
 - `web/backend/response_headers.py` sets the security headers and `Cache-Control: no-store` on
   every answer from the app and its routes (unless the answer already set `Cache-Control`), except
   the framework's fixed-text declared-length 413 and unhandled 500 sent outside added middleware.
@@ -107,10 +107,12 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - Delete photos only through the Storage API: deleting their rows in SQL leaves the files behind.
 - Suspects are counted in the view `gut_tracker.suspects`. Whatever reports them reads it with
   `web/backend/suspects.py` and never counts again, so that the counts are the same everywhere.
-- An AI assistant the user approved holds a token that is no Supabase session. It only works as the
-  argument of a few functions, and only while the owner's address is confirmed: `read_log` and
-  `read_suspects`, which act as its owner in a read-only transaction, and `assistant_owner`, which
-  gives the owner's user id and email address. So whoever has the token can get those too.
+- An AI assistant the user approved holds a token that is no Supabase session. It only works for 90
+  days after approval (`access_ends_at`), as the argument of a few functions, and only while the
+  owner's address is confirmed: `read_log` and `read_suspects`, which act as its owner in a
+  read-only transaction, and `assistant_owner`, which gives the owner's user id and email address.
+  So whoever has the token can get those too. `assistant_owner` records each use, every way to use
+  a token must ask it, and `act_for_owner` makes the rest of the transaction read-only.
   `gut_tracker.assistants` stores its hash. Deleting the row revokes it at once.
 - Requests without a session (`anon`) can use the schema, for those functions. So revoke every new
   function from `public`: otherwise anyone can call it.

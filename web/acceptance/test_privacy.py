@@ -2,16 +2,18 @@
 
 import base64
 import io
+import os
 import re
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
+import psycopg
 from PIL import Image
 from playwright.sync_api import APIRequestContext, APIResponse, Browser, Request, Response, expect
 
 from assistant import MCP_PATH
-from clock import at
+from clock import TIME_ZONE, at
 from phone import Phone, sign_in_button
 from stand_ins import Dish, Google, Night
 
@@ -76,6 +78,32 @@ def test_unapproved_connection(address):
     for credentials in ({}, {"Authorization": "Bearer never-issued"}):
         response = httpx.post(f"{address}{MCP_PATH}", json=call, headers={**headers, **credentials})
         assert response.status_code == 401
+
+
+def test_access_ended(phone, assistant):
+    assistant.connect(phone)
+    assert not assistant.is_refused()
+
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.execute(
+            "update gut_tracker.assistants set approved_at = now() - interval '90 days'"
+            " where user_id = %s",
+            (phone.user_id,),
+        )
+
+    assert assistant.is_refused()
+
+
+def test_assistant_use_shown(phone, assistant):
+    assistant.connect(phone)
+    assistant.read_suspects()
+    now = datetime.now(UTC)
+    phone.open_settings()
+    phone.expect_assistant_use(
+        assistant.name,
+        used_on=now.astimezone(TIME_ZONE).date(),
+        ends_on=(now + timedelta(days=90)).astimezone(TIME_ZONE).date(),
+    )
 
 
 def test_access_revoked(phone, assistant):

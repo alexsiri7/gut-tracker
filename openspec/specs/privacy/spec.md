@@ -20,11 +20,19 @@ The app SHALL send only the food photo to an AI recognition service, with any lo
 - **THEN** the request carries no location, no other health data and no identity
 
 ### Requirement: Assistant access by consent
-The app MUST give an assistant access over MCP only after the signed-in user approves that connection, and SHALL let the user revoke it at any time.
+The app MUST give an assistant access over MCP only after the signed-in user approves that connection, MUST end that access 90 days after approval, SHALL show when each assistant was last used and when its access ends, and SHALL let the user revoke it at any time.
 
 #### Scenario: Unapproved connection
 - **WHEN** an assistant without the user's approval calls the MCP server
 - **THEN** it receives no health data
+
+#### Scenario: Access ended
+- **WHEN** 90 days have passed since the user approved an assistant
+- **THEN** its next request is refused until the user approves it again
+
+#### Scenario: Assistant use shown
+- **WHEN** the user opens Settings after a connected assistant used its access
+- **THEN** it shows when that assistant was last used and when its access ends
 
 #### Scenario: Access revoked
 - **WHEN** the user revokes a connected assistant

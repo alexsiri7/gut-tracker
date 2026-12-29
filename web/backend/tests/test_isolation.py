@@ -1234,6 +1234,76 @@ def test_a_code_expires(supabase, app):
     assert app.get("/api/assistants", headers=person.headers).json() == []
 
 
+def test_assistant_access_ends_after_90_days(supabase, app):
+    person = sign_up(supabase)
+    token = connect(app, person)
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.execute(
+            "update gut_tracker.assistants set approved_at = now() - interval '89 days'"
+            " where user_id = %s",
+            (person.id,),
+        )
+    assert call_tool(app, token, "read_suspects").status_code == 200
+
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.execute(
+            "update gut_tracker.assistants set approved_at = now() - interval '90 days'"
+            " where user_id = %s",
+            (person.id,),
+        )
+    refused = call_tool(app, token, "read_suspects")
+    assert refused.status_code == 401
+    assert 'error="invalid_token"' in refused.headers["www-authenticate"]
+    days = {"first_day": "2026-01-01", "last_day": "2026-01-01"}
+    assert supabase.post("/rest/v1/rpc/read_log", json={"token": token, **days}).status_code == 401
+    assert supabase.post("/rest/v1/rpc/read_suspects", json={"token": token}).status_code == 401
+    assert supabase.post("/rest/v1/rpc/assistant_owner", json={"token": token}).json() == []
+
+
+def test_every_use_of_a_token_is_recorded(supabase, app):
+    person = sign_up(supabase)
+    token = connect(app, person)
+    days = {"first_day": "2026-01-01", "last_day": "2026-01-01"}
+    uses = [
+        lambda: call_tool(app, token, "read_suspects").raise_for_status(),
+        lambda: supabase.post(
+            "/rest/v1/rpc/read_log", json={"token": token, **days}
+        ).raise_for_status(),
+        lambda: supabase.post(
+            "/rest/v1/rpc/read_suspects", json={"token": token}
+        ).raise_for_status(),
+        lambda: supabase.post(
+            "/rest/v1/rpc/assistant_owner", json={"token": token}
+        ).raise_for_status(),
+    ]
+    for use in uses:
+        with psycopg.connect(os.environ["DB_URL"]) as db:
+            db.execute(
+                "update gut_tracker.assistants set last_used_at = null where user_id = %s",
+                (person.id,),
+            )
+        use()
+        with psycopg.connect(os.environ["DB_URL"]) as db:
+            row = db.execute(
+                "select last_used_at from gut_tracker.assistants where user_id = %s",
+                (person.id,),
+            ).fetchone()
+        assert row is not None and row[0] is not None
+
+
+def test_acting_for_the_owner_cannot_write(supabase, app):
+    person = sign_up(supabase)
+    token = connect(app, person)
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.execute("set local role anon")
+        db.execute("select gut_tracker.act_for_owner(%s)", (token,))
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            db.execute(
+                "insert into gut_tracker.drinks (kind, had_at, utc_offset_minutes)"
+                " values ('coffee', now(), 0)"
+            )
+
+
 def test_callers_without_a_session_can_run_only_what_checks_a_token():
     """A new function is open to `public` until revoked, and `anon` can use the schema."""
     with psycopg.connect(os.environ["DB_URL"]) as db:
@@ -1304,6 +1374,7 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
     # So that listing takes more than one page.
     monkeypatch.setattr("main.PHOTOS_AT_ONCE", 1)
     owner, token = someone_with_all_kinds_of_data(supabase, app)
+    call_tool(app, token, "read_suspects").raise_for_status()
     other, others_token = someone_with_all_kinds_of_data(supabase, app)
     rows, others_rows = stored(owner), stored(other)
     assert [table for table, found in rows.items() if not found] == [], "fill in the new table"
@@ -1313,7 +1384,7 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
     data = json.loads(archive.read("data.json"))
     [google], [assistant] = rows.pop("google_health"), rows.pop("assistants")
     assert data.pop("google_health") == {key: google[key] for key in ("refused", "imported_at")}
-    names = ("name", "approved_at", "connected")
+    names = ("name", "approved_at", "connected", "last_used_at", "access_ends_at")
     assert data.pop("assistants") == [{key: assistant[key] for key in names}]
     assert data == rows
     photos = {name: archive.read(name) for name in archive.namelist() if name != "data.json"}

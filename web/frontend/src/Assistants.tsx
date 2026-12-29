@@ -2,9 +2,15 @@ import { useCallback, useEffect, useState } from 'react'
 import type { Send } from './App'
 import { getList } from './getList'
 
-type Assistant = { id: string; name: string; approved_at: string }
+type Assistant = {
+  id: string
+  name: string
+  approved_at: string
+  last_used_at: string | null
+  access_ends_at: string
+}
 
-/** The assistants that can read the log, and how to connect one. */
+/** Approved assistants, and how to connect one. */
 export function Assistants({ send }: { send: Send }) {
   // undefined until loaded.
   const [assistants, setAssistants] = useState<Assistant[] | 'failed'>()
@@ -35,8 +41,8 @@ export function Assistants({ send }: { send: Send }) {
   return (
     <>
       <p>
-        An AI assistant can read your log, sleep and suspects once you approve it. To connect one,
-        add this address to it as an MCP server:
+        An AI assistant can read your log, sleep and suspects for 90 days after you approve it. To
+        connect one, add this address to it as an MCP server:
       </p>
       <p className="address">{window.location.origin}/mcp</p>
       {problem && <p role="alert">{problem}</p>}
@@ -49,16 +55,30 @@ export function Assistants({ send }: { send: Send }) {
         </>
       )}
       {assistants !== 'failed' &&
-        assistants?.map((assistant) => (
-          <div key={assistant.id} className="assistant">
-            <p>
-              {assistant.name}, approved {new Date(assistant.approved_at).toLocaleString()}
-            </p>
-            <button type="button" disabled={revoking} onClick={() => revoke(assistant)}>
-              Revoke {assistant.name}
-            </button>
-          </div>
-        ))}
+        assistants?.map((assistant) => {
+          const endsAt = new Date(assistant.access_ends_at)
+          const ended = endsAt.getTime() <= Date.now()
+          return (
+            <div key={assistant.id} className="assistant">
+              <p>
+                {assistant.name}, approved {new Date(assistant.approved_at).toLocaleString()}
+              </p>
+              <p>
+                {assistant.last_used_at
+                  ? `Last used ${new Date(assistant.last_used_at).toLocaleString()}.`
+                  : 'No use recorded.'}
+              </p>
+              <p>
+                {ended
+                  ? `Access ended ${endsAt.toLocaleString()}. To use it again, connect it again from the assistant.`
+                  : `Access ends ${endsAt.toLocaleString()}.`}
+              </p>
+              <button type="button" disabled={revoking} onClick={() => revoke(assistant)}>
+                Revoke {assistant.name}
+              </button>
+            </div>
+          )
+        })}
     </>
   )
 }

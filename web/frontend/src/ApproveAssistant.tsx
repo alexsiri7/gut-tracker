@@ -60,8 +60,8 @@ export function ApproveAssistant({ send }: { send: Send }) {
           </p>
           <p>
             It will be able to read everything you have logged and will log, your sleep, your
-            suspects and your email address, until you revoke it in Settings. It cannot change
-            anything.
+            suspects and your email address, for 90 days, unless you revoke it in Settings before
+            then. It cannot change anything.
           </p>
           <p>Approve it only if you have just asked it to connect. Otherwise close this page.</p>
           {problem && <p role="alert">{problem}</p>}

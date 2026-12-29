@@ -594,11 +594,13 @@ class ConnectedAssistant(BaseModel):
     id: UUID
     name: str
     approved_at: AwareDatetime
+    last_used_at: AwareDatetime | None
+    access_ends_at: AwareDatetime
 
 
 @signed_in.get("/assistants")
 async def list_assistants(db: Db) -> list[ConnectedAssistant]:
-    """Those that can read the log, newest first."""
+    """Approved assistants, including ones whose access has ended, newest first."""
     response = await db.ask(
         "GET",
         "assistants",
@@ -646,7 +648,10 @@ async def export_everything(db: Db, photos: MealPhotos) -> Response:
     approved = await db.ask(
         "GET",
         "assistants",
-        params={"select": "name,approved_at,connected", "order": "approved_at,id"},
+        params={
+            "select": "name,approved_at,connected,last_used_at,access_ends_at",
+            "order": "approved_at,id",
+        },
     )
     data = {
         **await log_of_days(db, "-infinity", "infinity"),

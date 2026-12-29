@@ -379,6 +379,13 @@ class Phone:
         self.page.goto(consent_url)
         tap(self.page.get_by_role("button", name="Approve"))
 
+    def expect_assistant_use(self, name: str, *, used_on: date, ends_on: date) -> None:
+        assistant = self.page.locator(".assistant").filter(
+            has=self.page.get_by_role("button", name=f"Revoke {name}")
+        )
+        expect(assistant).to_contain_text(f"Last used {used_on:%d/%m/%Y}")
+        expect(assistant).to_contain_text(f"Access ends {ends_on:%d/%m/%Y}")
+
     def revoke_assistant(self, name: str) -> None:
         self.open_settings()
         revoke = self.page.get_by_role("button", name=f"Revoke {name}")

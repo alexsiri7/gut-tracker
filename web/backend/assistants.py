@@ -206,7 +206,8 @@ async def exchange_code(
 
 
 class McpEndpoint:
-    """Lets only assistants through to the tools that an allowed user approved and did not revoke."""
+    """Lets only assistants through to the tools that an allowed user approved, did not revoke,
+    and whose access has not ended."""
 
     def __init__(self) -> None:
         self.sessions = assistant_tools.session_manager()

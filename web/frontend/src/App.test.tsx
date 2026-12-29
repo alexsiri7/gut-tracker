@@ -134,7 +134,13 @@ test('an approval that fails says so and can be repeated', async () => {
 })
 
 test('an assistant that could not be revoked stays listed and says so', async () => {
-  const assistant = { id: 'a1', name: 'Claude', approved_at: '2026-03-01T08:10:00Z' }
+  const assistant = {
+    id: 'a1',
+    name: 'Claude',
+    approved_at: '2026-03-01T08:10:00Z',
+    last_used_at: '2026-03-02T09:15:00Z',
+    access_ends_at: '2026-05-30T08:10:00Z',
+  }
   let revoked = false
   serverAnswers(async (path, init) => {
     if (init.method === 'DELETE') return new Response('{}', { status: revoked ? 200 : 503 })
@@ -148,6 +154,22 @@ test('an assistant that could not be revoked stays listed and says so', async ()
   ;(await button('Revoke Claude')).click()
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke Claude' })).toBeNull())
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('an ended assistant with no recorded use says so', async () => {
+  const assistant = {
+    id: 'a1',
+    name: 'Claude',
+    approved_at: '2025-01-01T08:10:00Z',
+    last_used_at: null,
+    access_ends_at: '2025-04-01T08:10:00Z',
+  }
+  serverAnswers(async (path) =>
+    new Response(path === '/api/assistants' ? JSON.stringify([assistant]) : '{}'),
+  )
+  open('/settings', SESSION)
+  await screen.findByText('No use recorded.')
+  screen.getByText(/Access ended .*To use it again, connect it again from the assistant\./)
 })
 
 test('a deletion the server does not confirm says so and can be repeated', async () => {

@@ -561,23 +561,32 @@ def test_an_export_without_all_photos_does_not_arrive_as_complete(client_for):
 
 def test_an_export_keeps_only_app_written_photos_across_pages(client_for, monkeypatch):
     monkeypatch.setattr("main.PHOTOS_AT_ONCE", 2)
-    first_photo = f"{MEAL_ID}.jpg"
     second_photo = "11111111-1111-4111-8111-111111111111.jpg"
     folder_like = "22222222-2222-4222-8222-222222222222.jpg"
-    pages = {
-        0: [{"id": "0", "name": "../data.json"}, {"id": "1", "name": first_photo}],
-        2: [{"id": None, "name": folder_like}, {"id": "2", "name": "sub/meal.jpg"}],
-        4: [{"id": "3", "name": "meal.jpg"}, {"id": "4", "name": second_photo}],
-    }
+    uploaded_name: str | None = None
     offsets, fetched = [], []
 
     def supabase(request: httpx.Request) -> httpx.Response:
+        nonlocal uploaded_name
         path = request.url.path
         if path == "/auth/v1/user":
             return account()
         if path.endswith("log_of_days"):
             return httpx.Response(200, json=LOG)
+        if request.method == "POST" and path.startswith("/storage/v1/object/gut-tracker-photos/1/"):
+            uploaded_name = path.removeprefix("/storage/v1/object/gut-tracker-photos/1/")
+            return httpx.Response(200)
         if "/object/list/" in path:
+            assert uploaded_name is not None
+            pages = {
+                0: [{"id": "0", "name": f"../{MEAL_ID}.jpg"}, {"id": "1", "name": uploaded_name}],
+                2: [{"id": None, "name": folder_like}, {"id": "2", "name": f"sub/{MEAL_ID}.jpg"}],
+                4: [
+                    {"id": "3", "name": f"{MEAL_ID}.jpg/../data.json"},
+                    {"id": "4", "name": "meal.jpg"},
+                ],
+                6: [{"id": "5", "name": second_photo}],
+            }
             offset = json.loads(request.content)["offset"]
             offsets.append(offset)
             return httpx.Response(200, json=pages.get(offset, []))
@@ -587,16 +596,19 @@ def test_an_export_keeps_only_app_written_photos_across_pages(client_for, monkey
         return httpx.Response(200, json=[])
 
     with client_for(supabase) as client:
+        put = client.put(f"/api/meals/{MEAL_ID}/photo", content=JPEG, headers=BEARER)
+        assert put.status_code == 204
         response = client.get("/api/export/everything", headers=BEARER)
     assert response.status_code == 200
-    assert offsets == [0, 2, 4, 6]
+    assert uploaded_name is not None
+    assert offsets == [0, 2, 4, 6, 7]
     assert fetched == [
-        f"/storage/v1/object/gut-tracker-photos/1/{first_photo}",
+        f"/storage/v1/object/gut-tracker-photos/1/{uploaded_name}",
         f"/storage/v1/object/gut-tracker-photos/1/{second_photo}",
     ]
     archive = ZipFile(io.BytesIO(response.content))
-    assert archive.namelist() == ["data.json", f"photos/{first_photo}", f"photos/{second_photo}"]
-    assert archive.read(f"photos/{first_photo}") == JPEG + fetched[0].encode()
+    assert archive.namelist() == ["data.json", f"photos/{uploaded_name}", f"photos/{second_photo}"]
+    assert archive.read(f"photos/{uploaded_name}") == JPEG + fetched[0].encode()
     assert archive.read(f"photos/{second_photo}") == JPEG + fetched[1].encode()
 
 

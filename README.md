@@ -222,3 +222,20 @@ One-time setup:
       `select vault.create_secret('<secret>', 'gut-tracker-google-health-client-secret')`. The hourly
       refresh does nothing without them.
    4. On the phone, connect Google Health in Settings.
+
+## Vulnerable dependencies
+
+`.github/workflows/vulnerabilities.yml` looks every day for published vulnerabilities in the locked
+Python and npm packages, the libraries in the Android app, the released image and the GitHub Actions.
+Package scans fail when a vulnerability has a fix (in the image, only when it is high or critical);
+the actions scan fails on any known advisory, with or without a fix. The log of the failed step
+names the package or action (with its ref or pin) and the advisory. Update it — or replace or
+remove an unfixed action — then run the workflow by hand to see that nothing is left.
+
+- For locked packages, vulnerabilities without a fix are only listed in the log; for the image, they
+  are not listed at all.
+- It does not cover what only builds or tests the project and is in no Python or npm lockfile, such
+  as Gradle plugins, the Node image and the Supabase CLI.
+- No release waits for it.
+- GitHub turns scheduled workflows off after 60 days without activity in a public repository. Turn it
+  on again under Actions.

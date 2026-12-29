@@ -1,0 +1,84 @@
+name: Vulnerabilities
+
+# Looks every day for published vulnerabilities in what the project depends on. Package and
+# image scans fail only when a fix is available; the actions scan fails on any known
+# advisory. No other workflow waits for this one, so an advisory never holds up a release.
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  pull_request:
+    paths: [".github/workflows/vulnerabilities.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # To update a scanner, change both its values: GitHub lists the archive's SHA-256 on the
+      # release page.
+      - name: Fetch the scanners
+        id: scanners
+        env:
+          TRIVY: 0.77.0
+          TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          ZIZMOR: 1.33.1
+          ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 --retry-all-errors -o trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v$TRIVY/trivy_${TRIVY}_Linux-64bit.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors -o zizmor.tar.gz "https://github.com/zizmorcore/zizmor/releases/download/v$ZIZMOR/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          printf '%s  %s\n' "$TRIVY_SHA256" trivy.tar.gz "$ZIZMOR_SHA256" zizmor.tar.gz | sha256sum --check --strict
+          mkdir scanners
+          tar -xzf trivy.tar.gz -C scanners trivy
+          tar -xzf zizmor.tar.gz -C scanners
+          echo "$RUNNER_TEMP/scanners" >> "$GITHUB_PATH"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # Trivy reads Gradle dependencies only from a lockfile, which the project does not keep.
+      - name: List what the Android app ships
+        working-directory: android
+        run: |
+          echo 'allprojects { dependencyLocking { lockAllConfigurations() } }' > "$RUNNER_TEMP/lock.init.gradle.kts"
+          ./gradlew -q -I "$RUNNER_TEMP/lock.init.gradle.kts" :app:dependencies \
+            --configuration releaseRuntimeClasspath --write-locks
+          # Gradle succeeds without writing it when a dependency cannot be resolved.
+          test -s app/gradle.lockfile
+      - name: Scan the locked dependencies
+        if: ${{ !cancelled() && steps.scanners.outcome == 'success' }}
+        run: |
+          # Vulnerabilities without a fix are only listed.
+          trivy fs --scanners vuln --include-dev-deps .
+          trivy fs --quiet --scanners vuln --include-dev-deps --ignore-unfixed --exit-code 1 .
+      # Lower severities in the base image are left to its next update.
+      - name: Scan the released image
+        if: ${{ !cancelled() && steps.scanners.outcome == 'success' }}
+        run: |
+          docker build -f web/Dockerfile -t gut-tracker .
+          trivy image --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 gut-tracker
+      # Without a token zizmor skips this check and passes.
+      - name: Scan the workflows' actions
+        if: ${{ !cancelled() && steps.scanners.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zizmor --no-exit-codes --format json .github/workflows > "$RUNNER_TEMP/zizmor.json"
+          jq -r '
+            .[] | select(.ident == "known-vulnerable-actions") |
+            ((.fixes // []) | map(.title) | if length > 0 then " (" + join(", ") + ")" else "" end) as $fix |
+            .locations[] |
+            "\(.symbolic.key.Local.verbatim_path):\(.concrete.location.start_point.row + 1): \(.symbolic.annotation) — \(.concrete.feature)" +
+            (if ((.concrete.comments // []) | length) > 0 then " " + (.concrete.comments | join(" ")) else "" end) +
+            $fix
+          ' "$RUNNER_TEMP/zizmor.json"
+          jq -e 'all(.[]; .ident != "known-vulnerable-actions")' "$RUNNER_TEMP/zizmor.json"

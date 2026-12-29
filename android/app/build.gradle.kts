@@ -20,6 +20,10 @@ android {
 dependencies {
     implementation("com.google.androidbrowserhelper:androidbrowserhelper:2.8.0")
     implementation("com.google.android.play:app-update:2.1.0")
+    constraints {
+        // androidbrowserhelper 2.8.0 brings a version with CVE-2026-102554.
+        implementation("com.google.guava:guava:33.7.2-android")
+    }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
 }

@@ -5,11 +5,16 @@ import struct
 
 # A marker is FF and a code. In a scan FF00 is data and FFD0 to FFD7 only divide it.
 MARKER = re.compile(rb"\xff([^\x00\xd0-\xd7\xff])", re.DOTALL)
+JPEG_START = b"\xff\xd8\xff"
 SOI, EOI, SOS, EXIF = 0xD8, 0xD9, 0xDA, 0xE1
 # Tables, frames and scans.
 IMAGE = {*range(0xC0, 0xD0), *range(0xDA, 0xE0)}
 # These say how to turn the image into colours.
 COLOURS = {0xE0: b"JFIF\0", 0xE2: b"ICC_PROFILE\0", 0xEE: b"Adobe"}
+
+
+class NotJpeg(ValueError):
+    """The bytes do not begin as a JPEG."""
 
 
 def only_image(jpeg: bytes) -> bytes:
@@ -18,6 +23,8 @@ def only_image(jpeg: bytes) -> bytes:
     Copies only what it knows, so a kind of metadata it does not know is left out too. So is what
     follows the image: phones add a second photo or a video there, with a location of its own.
     """
+    if not jpeg.startswith(JPEG_START):
+        raise NotJpeg
     kept = [b"\xff\xd8"]
     turned = False
     position = 2

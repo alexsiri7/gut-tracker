@@ -27,6 +27,7 @@ from assistants import AccessRequest
 from auth import AccessToken, CurrentUser, User, current_user
 from database import Database, Db
 from google_health import AccessRefused, Google, GoogleHealth, Tokens
+from jpeg import NotJpeg, only_image
 from limits import Checks
 from log_model import as_log
 from recognition import (
@@ -50,7 +51,6 @@ PHOTOS_AT_ONCE = 1000
 # limit.
 MOST_BYTES = 256 * 1024
 MOST_PHOTO_BYTES = 10 * 1024 * 1024  # As in the bucket.
-JPEG_START = b"\xff\xd8\xff"
 
 # Every route that returns a user's data belongs on this router. The one exception is /mcp, where
 # assistants.McpEndpoint checks the assistant's token and that its owner is an allowed user.
@@ -207,10 +207,10 @@ MEAL_COLUMNS = ",".join(Meal.model_fields)
 
 
 async def jpeg_body(request: Request) -> bytes:
-    body = await request.body()
-    if not body.startswith(JPEG_START):
-        raise HTTPException(415)
-    return body
+    try:
+        return await asyncio.to_thread(only_image, await request.body())
+    except NotJpeg:
+        raise HTTPException(415) from None
 
 
 JpegBody = Annotated[bytes, Depends(jpeg_body)]
@@ -239,11 +239,24 @@ class Photos:
         if not response.is_success and storage_status(response) != 409:
             raise HTTPException(503)
 
-    async def read(self, name: str) -> bytes:
+    async def _get(self, name: str) -> bytes:
         response = await self._ask("GET", f"{BUCKET}/{self.folder}/{name}")
         if not response.is_success:
             raise HTTPException(404 if storage_status(response) == 404 else 503)
         return response.content
+
+    async def read(self, name: str) -> bytes:
+        try:
+            return await asyncio.to_thread(only_image, await self._get(name))
+        except NotJpeg:
+            raise HTTPException(415) from None
+
+    async def read_for_export(self, name: str) -> bytes:
+        content = await self._get(name)
+        try:
+            return await asyncio.to_thread(only_image, content)
+        except NotJpeg:
+            return content
 
     async def names(self) -> list[str]:
         """Every file name in the folder, also of a photo whose meal was never saved."""
@@ -363,7 +376,7 @@ class LateRecognition:
         except Unusable:
             return Dish()
         except HTTPException as error:
-            if error.status_code == 404:
+            if error.status_code in (404, 415):
                 return Dish()
             raise
 
@@ -631,7 +644,7 @@ async def export_everything(db: Db, photos: MealPhotos) -> Response:
         "assistants": approved.json(),
     }
     return StreamingResponse(
-        full_export.as_zip(data, await photos.names(), photos.read),
+        full_export.as_zip(data, await photos.names(), photos.read_for_export),
         media_type="application/zip",
     )
 

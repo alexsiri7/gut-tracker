@@ -62,7 +62,10 @@ address. Postgres and storage policies enforce that, not the backend, so:
   refuses a photo request body over 10 MB or that does not start as a JPEG. Fetch them with the
   user's session. Never make public or signed URLs: they work for anyone who has the link.
 - A meal's photo is `<user id>/<meal id>.jpg`. The phone shrinks and re-encodes it before the upload,
-  which also removes the location stored in it.
+  which also removes the location stored in it. Because other clients can upload too, the backend
+  also keeps only the image and its orientation (`web/backend/jpeg.py`) from each photo it receives
+  and each it reads from storage. A file uploaded straight to storage keeps its metadata there, so
+  anything that sends or shows a photo must get it through `Photos.read`.
 - A meal's `foods` and `ingredients` hold only what the user entered or accepted. What recognition
   added after the save is in `unchecked_foods` and `unchecked_ingredients` until the user accepts it.
   `unconfirmed_ingredients` are likely ones that a photo cannot show: never count them as eaten.

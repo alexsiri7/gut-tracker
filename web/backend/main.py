@@ -27,6 +27,7 @@ from assistants import AccessRequest
 from auth import AccessToken, CurrentUser, User, current_user
 from database import Database, Db
 from google_health import AccessRefused, Google, GoogleHealth, Tokens
+from jpeg import only_image
 from limits import Checks
 from log_model import as_log
 from recognition import (
@@ -209,7 +210,7 @@ async def jpeg_body(request: Request) -> bytes:
     body = await request.body()
     if not body.startswith(JPEG_START):
         raise HTTPException(415)
-    return body
+    return await asyncio.to_thread(only_image, body)
 
 
 JpegBody = Annotated[bytes, Depends(jpeg_body)]
@@ -242,7 +243,7 @@ class Photos:
         response = await self._ask("GET", f"{BUCKET}/{self.folder}/{name}")
         if not response.is_success:
             raise HTTPException(404 if storage_status(response) == 404 else 503)
-        return response.content
+        return await asyncio.to_thread(only_image, response.content)
 
     async def names(self) -> list[str]:
         """Every file name in the folder, also of a photo whose meal was never saved."""

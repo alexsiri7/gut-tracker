@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react'
 import type { Send } from './App'
-import { localDay } from './days'
+import { daysBetween, localDay } from './days'
+
+const MOST_DAYS = 366
 
 // A full export, or deleting many photos, takes far longer than other requests.
 const longRequest = () => AbortSignal.timeout(15 * 60_000)
@@ -16,6 +18,9 @@ export function YourData({ send, onDeleted }: { send: Send; onDeleted: () => voi
   const [working, setWorking] = useState<string>()
   const [problem, setProblem] = useState<string>()
   const confirmation = useRef<HTMLDialogElement>(null)
+  const days = first && last ? daysBetween(first, last) + 1 : undefined
+  const tooLong = days !== undefined && days > MOST_DAYS
+  const validSpan = days !== undefined && Number.isFinite(days) && days >= 1 && days <= MOST_DAYS
 
   async function save(path: string, fileName: string) {
     setProblem(undefined)
@@ -59,9 +64,10 @@ export function YourData({ send, onDeleted }: { send: Send; onDeleted: () => voi
             <input type="date" value={last} onChange={(event) => setLast(event.target.value)} />
           </label>
         </div>
+        {tooLong && <p>Export 1 to {MOST_DAYS} days at a time.</p>}
         <button
           type="button"
-          disabled={!first || !last || last < first}
+          disabled={!validSpan}
           onClick={() =>
             save(
               `/api/export/chat?first_day=${first}&last_day=${last}`,

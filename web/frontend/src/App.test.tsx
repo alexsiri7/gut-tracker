@@ -795,3 +795,30 @@ test('a meal lists at most 50 foods, as the server allows', async () => {
   expect(food.disabled).toBe(true)
   screen.getByText('That is the most a meal can list.')
 })
+
+test('the export for chat allows 1 to 366 days at a time', async () => {
+  const fetch = serverAnswers(async (path) =>
+    new Response(path === '/api/assistants' ? '[]' : '{}'),
+  )
+  open('/settings', SESSION)
+  const from = await screen.findByLabelText<HTMLInputElement>('From')
+  const to = screen.getByLabelText<HTMLInputElement>('To')
+  const exportButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Export for chat' })
+
+  expect(exportButton.disabled).toBe(false)
+  expect(screen.queryByText('Export 1 to 366 days at a time.')).toBeNull()
+
+  fireEvent.change(from, { target: { value: '2026-01-01' } })
+  fireEvent.change(to, { target: { value: '2027-01-01' } })
+  expect(exportButton.disabled).toBe(false)
+  expect(screen.queryByText('Export 1 to 366 days at a time.')).toBeNull()
+
+  fireEvent.change(to, { target: { value: '2027-01-02' } })
+  expect(exportButton.disabled).toBe(true)
+  screen.getByText('Export 1 to 366 days at a time.')
+
+  fireEvent.change(to, { target: { value: '2025-12-31' } })
+  expect(exportButton.disabled).toBe(true)
+  expect(screen.queryByText('Export 1 to 366 days at a time.')).toBeNull()
+  expect(fetch.mock.calls.filter(([path]) => path.startsWith('/api/export/chat'))).toEqual([])
+})

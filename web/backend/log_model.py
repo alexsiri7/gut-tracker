@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+MOST_DAYS = 366
+
 
 class Food(BaseModel):
     name: str

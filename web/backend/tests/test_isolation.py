@@ -3,13 +3,19 @@
 import io
 import json
 import os
+import socket
+import ssl
+import subprocess
+import threading
 import time
 import uuid
 from base64 import urlsafe_b64encode
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
@@ -543,6 +549,279 @@ def test_the_refresh_of_all_users_is_closed_to_the_api(role, routine):
             (role, routine),
         )
         assert allowed.fetchall() == [(False,)]
+
+
+def run_sleep_refresh(
+    tmp_path: Path,
+    owner_id: str,
+    responder: Callable[[str], tuple[int, str] | None],
+) -> tuple[list[str], bool]:
+    """Run refresh_sleep_of against a local HTTPS proxy and return warnings and refused state."""
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            key,
+            "-out",
+            cert,
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=google",
+            "-addext",
+            "subjectAltName=DNS:oauth2.googleapis.com,DNS:health.googleapis.com",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_CONNECT(self) -> None:
+            self.send_response(200, "Connection Established")
+            self.end_headers()
+            self.connection = tls.wrap_socket(self.connection, server_side=True)
+            self.rfile = self.connection.makefile("rb", self.rbufsize)
+            self.wfile = self.connection.makefile("wb", self.wbufsize)
+            self.close_connection = False
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            self._reply()
+
+        def do_GET(self) -> None:
+            self._reply()
+
+        def _reply(self) -> None:
+            reply = responder(urlsplit(self.path).path)
+            if reply is None:
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            status, body = reply
+            encoded = body.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            proxy = f"http://127.0.0.1:{server.server_address[1]}"
+            warnings: list[str] = []
+            with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
+                db.add_notice_handler(
+                    lambda diag: (
+                        warnings.append(diag.message_primary) if diag.message_primary else None
+                    )
+                )
+                db.execute(
+                    "select extensions.http_set_curlopt('CURLOPT_PROXY', %s),"
+                    " extensions.http_set_curlopt('CURLOPT_CAINFO', %s)",
+                    (proxy, str(cert)),
+                )
+                db.execute(
+                    "select gut_tracker.refresh_sleep_of(%s, 'google-token', 'id', 'secret')",
+                    (owner_id,),
+                )
+                refused = db.execute(
+                    "select refused from gut_tracker.google_health where user_id = %s",
+                    (owner_id,),
+                ).fetchone()[0]
+            return warnings, refused
+        finally:
+            server.shutdown()
+
+
+@pytest.mark.parametrize(
+    (
+        "token_reply",
+        "sleep_reply",
+        "marker",
+        "expected_parts",
+        "forbidden_parts",
+        "expected_refused",
+    ),
+    [
+        (
+            (400, '{"error":"invalid_grant","error_description":"secret-token-refusal"}'),
+            (200, "{}"),
+            "secret-token-refusal",
+            ["refresh token", "400", "invalid_grant"],
+            ["401"],
+            True,
+        ),
+        (
+            (400, '{"error":"invalid_client","error_description":"secret-token-other-400"}'),
+            (200, "{}"),
+            "secret-token-other-400",
+            ["400", "token request"],
+            ["refused", "invalid_grant"],
+            False,
+        ),
+        (
+            (503, '{"error":"secret-token-outage"}'),
+            (200, "{}"),
+            "secret-token-outage",
+            ["503", "token request"],
+            [],
+            False,
+        ),
+        (
+            None,
+            None,
+            "unused-marker",
+            ["token request", "XX000"],
+            [],
+            False,
+        ),
+        (
+            (200, "<html>secret-token-200-html</html>"),
+            (200, "{}"),
+            "secret-token-200-html",
+            ["token request", "22P02"],
+            [],
+            False,
+        ),
+        (
+            (
+                200,
+                '{"access_token": "access"}',
+            ),
+            (
+                403,
+                json.dumps(
+                    {
+                        "error": {
+                            "message": "secret-google-body",
+                            "status": "PERMISSION_DENIED",
+                            "details": [
+                                {"reason": "SERVICE_DISABLED"},
+                                {"reason": "secret-google-body"},
+                                {"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT"},
+                            ],
+                        }
+                    }
+                ),
+            ),
+            "secret-google-body",
+            ["403", "PERMISSION_DENIED", "SERVICE_DISABLED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"],
+            [],
+            True,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (403, "<html>secret-non-json-refusal</html>"),
+            "secret-non-json-refusal",
+            ["403"],
+            ["22P02"],
+            True,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (
+                401,
+                '{"error":{"status":"secret-bad-shape","details":"bad","message":"secret-bad-shape"}}',
+            ),
+            "secret-bad-shape",
+            ["401"],
+            ["22P02"],
+            True,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (503, '{"error":{"message":"secret-outage-body"}}'),
+            "secret-outage-body",
+            ["503"],
+            [],
+            False,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            None,
+            "unused-marker",
+            ["sleep request", "XX000"],
+            [],
+            False,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (200, "<html>secret-sleep-200-html</html>"),
+            "secret-sleep-200-html",
+            ["sleep request", "22P02"],
+            [],
+            False,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (
+                200,
+                json.dumps(
+                    {
+                        "dataPoints": [
+                            {
+                                "sleep": {
+                                    "interval": {"startTime": "secret-db-error"},
+                                    "metadata": {"mainSleep": True, "processed": True},
+                                    "summary": {"minutesAsleep": 60},
+                                }
+                            }
+                        ]
+                    }
+                ),
+            ),
+            "secret-db-error",
+            ["recording", "22007"],
+            [],
+            False,
+        ),
+    ],
+)
+def test_sleep_refresh_warnings_leave_cause_but_no_body_or_error_text(
+    supabase,
+    tmp_path,
+    token_reply,
+    sleep_reply,
+    marker,
+    expected_parts,
+    forbidden_parts,
+    expected_refused,
+):
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    supabase.post(
+        "/rest/v1/drinks",
+        json={"kind": "coffee", "had_at": "2026-01-01T12:00:00Z", "utc_offset_minutes": 0},
+        headers=person.headers,
+    ).raise_for_status()
+
+    def responder(path: str) -> tuple[int, str] | None:
+        return token_reply if path == "/token" else sleep_reply
+
+    warnings, refused = run_sleep_refresh(tmp_path, person.id, responder)
+    assert len(warnings) == 1
+    for part in expected_parts:
+        assert part in warnings[0]
+    for part in forbidden_parts:
+        assert part not in warnings[0]
+    assert marker not in warnings[0]
+    assert refused is expected_refused
 
 
 @pytest.fixture

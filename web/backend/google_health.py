@@ -1,6 +1,7 @@
 """Google's OAuth and sleep data. The hourly refresh asks the same in supabase/migrations/."""
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Any
@@ -11,6 +12,32 @@ from fastapi import Depends, HTTPException, Request
 logger = logging.getLogger(__name__)
 
 SLEEP = "https://health.googleapis.com/v4/users/me/dataTypes/sleep/dataPoints:reconcile"
+ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+
+def _error_codes(response: httpx.Response) -> list[str]:
+    """Keep in sync with gut_tracker.refresh_sleep_of in supabase/migrations/."""
+    try:
+        body = response.json()
+    except ValueError:
+        return []
+    if not isinstance(body, dict):
+        return []
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return []
+    codes: list[str] = []
+    status = error.get("status")
+    if isinstance(status, str) and ERROR_CODE.fullmatch(status):
+        codes.append(status)
+    details = error.get("details")
+    if isinstance(details, list):
+        for item in details:
+            if isinstance(item, dict):
+                reason = item.get("reason")
+                if isinstance(reason, str) and ERROR_CODE.fullmatch(reason) and reason not in codes:
+                    codes.append(reason)
+    return codes
 
 
 class AccessRefused(Exception):
@@ -65,7 +92,11 @@ class GoogleHealth:
         while True:
             response = await self.client.get(SLEEP, params=query, headers=headers)
             if response.status_code in (401, 403):
-                logger.warning("Google refused access to sleep: %s", response.text[:500])
+                codes = _error_codes(response)
+                detail = f" ({', '.join(codes)})" if codes else ""
+                logger.warning(
+                    "Google refused access to sleep with %s%s", response.status_code, detail
+                )
                 raise AccessRefused
             page = response.raise_for_status().json()
             points += page.get("dataPoints", [])

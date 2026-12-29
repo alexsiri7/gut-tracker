@@ -520,8 +520,7 @@ async def list_nights(day: date, db: Db) -> list[Night]:
 
 @signed_in.get("/suspects")
 async def list_suspects(db: Db) -> list[Suspect]:
-    response = await db.ask("GET", "suspects", params=suspects.QUERY)
-    return suspects.most_suspect_first(response.json())
+    return await all_suspects(db)
 
 
 class AskingAssistant(BaseModel):
@@ -574,6 +573,11 @@ async def log_of_days(db: Database, first_day: str, last_day: str) -> dict[str, 
     return (await db.ask("POST", "rpc/log_of_days", json=span)).json()
 
 
+async def all_suspects(db: Database) -> list[Suspect]:
+    response = await db.ask("GET", "suspects", params=suspects.QUERY)
+    return suspects.most_suspect_first(response.json())
+
+
 @signed_in.get("/export/chat")
 async def export_for_chat(first_day: date, last_day: date, db: Db) -> Response:
     """The entries of these days and all suspects, as an assistant gets them, to read as text."""
@@ -581,7 +585,7 @@ async def export_for_chat(first_day: date, last_day: date, db: Db) -> Response:
         raise HTTPException(422)
     rows = await log_of_days(db, first_day.isoformat(), last_day.isoformat())
     text = chat_export.as_text(
-        first_day, last_day, as_log(rows, first_day, last_day), await list_suspects(db)
+        first_day, last_day, as_log(rows, first_day, last_day), await all_suspects(db)
     )
     return PlainTextResponse(text, headers={"Cache-Control": "no-store"})
 

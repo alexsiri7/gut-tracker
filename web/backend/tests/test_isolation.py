@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 
 from database import SCHEMA
 from google_health import GoogleHealth
-from main import create_app
+from main import MOST_PHOTO_BYTES, create_app
 
 STACK = ("API_URL", "PUBLISHABLE_KEY", "DB_URL")
 if missing := [name for name in STACK if name not in os.environ]:
@@ -86,6 +86,25 @@ def photo(supabase: httpx.Client, owner: Person) -> str:
     path = f"{owner.id}/meal.jpg"
     upload(supabase, path, owner.headers).raise_for_status()
     return path
+
+
+@pytest.mark.parametrize(
+    ("content", "content_type", "stored"),
+    [
+        (IMAGE.ljust(MOST_PHOTO_BYTES, b"x"), "image/jpeg", True),
+        (IMAGE.ljust(MOST_PHOTO_BYTES + 1, b"x"), "image/jpeg", False),
+        (b"<script>", "text/html", False),
+    ],
+)
+def test_storage_itself_takes_only_jpegs_up_to_the_limit(supabase, content, content_type, stored):
+    person = sign_up(supabase)
+    response = supabase.post(
+        f"/storage/v1/object/gut-tracker-photos/{person.id}/file",
+        content=content,
+        headers={**person.headers, "Content-Type": content_type},
+    )
+    assert response.is_success is stored
+    assert list_folder(supabase, person.id, person.headers) == (["file"] if stored else [])
 
 
 def list_folder(supabase: httpx.Client, folder: str, headers: dict[str, str]) -> list[str]:

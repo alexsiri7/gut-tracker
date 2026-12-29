@@ -117,6 +117,14 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - Only Postgres acts for a user who is not there. Besides what it does for assistants, `pg_cron` runs
   `gut_tracker.refresh_sleep` every hour, which asks Google for the sleep of everyone connected.
   Failures are warnings in the Postgres log.
+- `gut_tracker.google_health.refresh_token` is stored encrypted (sealed to its owner with the Vault
+  secret `gut-tracker-google-health-token-key`), so a dump or stolen backup of the data does not
+  reveal it even with the Google client secret. Someone with full control of the database can still
+  open it because the hourly refresh runs there, and backups made before sealing keep the plain
+  token. Only `gut_tracker.open_token` and `gut_tracker.own_token` open it. Never delete or change
+  `gut-tracker-google-health-token-key`; restoring the data into another project without it means
+  connected users must reconnect. Until release 2 removes the temporary cast, the Data API still
+  shows a signed-in user their own token opened, for the version that ran before.
 - Releases migrate before they deploy, so a migration must work with the version still running.
 
 ### Run and test locally

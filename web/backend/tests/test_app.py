@@ -1,7 +1,8 @@
 import asyncio
 import io
 import json
-from base64 import urlsafe_b64encode
+import struct
+from base64 import b64decode, urlsafe_b64encode
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -15,6 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from jpeg import NotJpeg, only_image
 from main import create_app, photo_name
 
 BEARER = {"Authorization": "Bearer token"}
@@ -564,6 +566,7 @@ def test_an_export_keeps_only_app_written_photos_across_pages(client_for, monkey
     first_photo = photo_name(UUID(MEAL_ID))
     second_photo = "11111111-1111-4111-8111-111111111111.jpg"
     folder_like = "22222222-2222-4222-8222-222222222222.jpg"
+    scan = b"\xff\xd8\xff\xda\x00\x02"
     offsets, fetched = [], []
 
     def supabase(request: httpx.Request) -> httpx.Response:
@@ -587,7 +590,7 @@ def test_an_export_keeps_only_app_written_photos_across_pages(client_for, monkey
             return httpx.Response(200, json=pages.get(offset, []))
         if "/storage/v1/object/" in path:
             fetched.append(path)
-            return httpx.Response(200, content=JPEG + path.encode())
+            return httpx.Response(200, content=scan + path.encode())
         return httpx.Response(200, json=[])
 
     with client_for(supabase) as client:
@@ -600,8 +603,8 @@ def test_an_export_keeps_only_app_written_photos_across_pages(client_for, monkey
     ]
     archive = ZipFile(io.BytesIO(response.content))
     assert archive.namelist() == ["data.json", f"photos/{first_photo}", f"photos/{second_photo}"]
-    assert archive.read(f"photos/{first_photo}") == JPEG + fetched[0].encode()
-    assert archive.read(f"photos/{second_photo}") == JPEG + fetched[1].encode()
+    assert archive.read(f"photos/{first_photo}") == scan + fetched[0].encode()
+    assert archive.read(f"photos/{second_photo}") == scan + fetched[1].encode()
 
 
 def test_deleting_everything_removes_files_with_any_name(client_for):
@@ -791,7 +794,7 @@ def test_a_body_beyond_the_limit_is_refused(client_for, method, path, size, leng
 
 
 def test_the_largest_photo_is_stored(client_for):
-    photo = JPEG.ljust(10 * KB * KB, b"x")
+    photo = b"\xff\xd8\xff\xda\x00\x02".ljust(10 * KB * KB, b"x")
 
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/auth/v1/user":
@@ -972,7 +975,7 @@ def test_naming_a_known_user_does_not_get_around_the_limit(refusing):
     assert len(asked) == 61
 
 
-@pytest.mark.parametrize("body", [b"", b"text", b"\x89PNG\r\n\x1a\n"])
+@pytest.mark.parametrize("body", [b"", b"text", b"\xff\xd8", b"\x89PNG\r\n\x1a\n"])
 @pytest.mark.parametrize(("method", "path"), [("PUT", PHOTO), ("POST", "/api/recognitions")])
 def test_only_a_jpeg_is_taken_as_a_photo(client_for, method, path, body):
     def supabase(request: httpx.Request) -> httpx.Response:
@@ -1103,3 +1106,142 @@ def test_a_refused_or_failed_recognition_frees_its_place(client_for, monkeypatch
         assert recognise("3") == 502
         assert recognise("4") == 200
     assert next(replies, None) is None
+
+
+def segment(code: int, content: bytes) -> bytes:
+    return bytes([0xFF, code]) + (len(content) + 2).to_bytes(2) + content
+
+
+def exif(order: str, *entries: tuple[int, int, int, int]) -> bytes:
+    """Each entry is a tag, its type, its count and its value."""
+    tiff = struct.pack(f"{order}2sHIH", b"II" if order == "<" else b"MM", 42, 8, len(entries))
+    for tag, kind, count, value in entries:
+        tiff += struct.pack(f"{order}HHIHH", tag, kind, count, value, 0)
+    return segment(0xE1, b"Exif\0\0" + tiff + bytes(4))
+
+
+ORIENTATION = (0x0112, 3, 1, 6)
+MAKER = (0x010F, 2, 2, 0x4100)
+GPS = (0x8825, 4, 1, 99)
+JFIF = segment(0xE0, b"JFIF\0\1\1\0\0\1\0\1\0\0")
+# Two scans, with an FF that is data and a restart marker.
+SCANS = (
+    segment(0xDA, b"a") + b"1\xff\x002\xff\xd03" + segment(0xC4, b"b") + segment(0xDA, b"c") + b"4"
+)
+COLOURS = segment(0xE2, b"ICC_PROFILE\0\1\1p") + segment(0xEE, b"Adobe\0d\0\0\0\0\1")
+
+
+@pytest.mark.parametrize("order", ["<", ">"])
+def test_only_the_image_of_a_photo_is_sent_stored_shown_and_exported(
+    client_for, monkeypatch, order
+):
+    """Whatever sent the photo, also if it went to storage without the backend."""
+    monkeypatch.setenv("REQUESTY_API_KEY", "key")
+    photo = b"".join(
+        [
+            b"\xff\xd8",
+            JFIF,
+            segment(0xE0, b"JFXX\0\x10thumb"),
+            segment(0xE1, b"Exif\0\0II"),
+            segment(0xE1, b"Exif\0\0MM\x00*\x00\x00\x00\x08\x00\x05"),
+            exif(order, MAKER, ORIENTATION, GPS),
+            segment(0xE1, b"http://ns.adobe.com/xap/1.0/\0<x exif:GPSLatitude='51'/>"),
+            segment(0xE2, b"MPF\0second"),
+            segment(0xED, b"Photoshop 3.0\0London"),
+            segment(0xEE, b"other"),
+            segment(0xFE, b"London"),
+            COLOURS,
+            SCANS,
+            b"\xff\xd9",
+            b"\xff\xd8" + exif(order, GPS) + b"\xff\xd9",
+        ]
+    )
+    image = b"\xff\xd8" + JFIF + exif(">", ORIENTATION) + COLOURS + SCANS + b"\xff\xd9"
+    recognised, added = [], []
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.url.host == "router.eu.requesty.ai":
+            content = json.loads(request.content)["messages"][0]["content"]
+            recognised.append(b64decode(content[1]["image_url"]["url"].partition(",")[2]))
+            return completion(json.dumps(DISH))
+        if path == "/auth/v1/user":
+            return account()
+        if "/object/list/" in path:
+            first_page = json.loads(request.content)["offset"] == 0
+            return httpx.Response(
+                200, json=[{"id": "1", "name": f"{MEAL_ID}.jpg"}] if first_page else []
+            )
+        if path.startswith("/storage/"):
+            if request.method == "POST":
+                added.append(request.content)
+            return httpx.Response(200, content=photo)
+        if path.endswith("log_of_days"):
+            return httpx.Response(200, json=LOG)
+        return httpx.Response(200, json=[{"id": MEAL_ID}])
+
+    with client_for(internet) as client:
+        client.post("/api/recognitions", content=photo, headers=BEARER).raise_for_status()
+        settled = client.post("/api/meals/recognition", headers=BEARER)
+        client.put(PHOTO, content=photo, headers=BEARER).raise_for_status()
+        shown = client.get(PHOTO, headers=BEARER)
+        export = client.get("/api/export/everything", headers=BEARER)
+    assert settled.json() == [MEAL_ID]
+    assert recognised == [image, image]
+    assert added == [image]
+    assert shown.content == image
+    assert ZipFile(io.BytesIO(export.content)).read(f"photos/{MEAL_ID}.jpg") == image
+
+
+def test_a_stored_non_jpeg_is_not_sent_or_shown_but_is_exported_as_stored(client_for, monkeypatch):
+    monkeypatch.setenv("REQUESTY_API_KEY", "key")
+    # Synthetic non-JPEG carrying markers and location bytes that a blind parser would keep.
+    stored = b"\x89PNG\r\n\x1a\n" + SCANS + b"GPS:51\xff\xd9"
+    with pytest.raises(NotJpeg):
+        only_image(stored)
+    jpeg = b"\xff\xd8" + exif("<", GPS) + SCANS + b"\xff\xd9"
+    other = "11111111-1111-4111-8111-111111111111.jpg"
+    recognised, recorded = [], []
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.url.host == "router.eu.requesty.ai":
+            recognised.append(request)
+            return completion(json.dumps(DISH))
+        if path == "/auth/v1/user":
+            return account()
+        if "/object/list/" in path:
+            first_page = json.loads(request.content)["offset"] == 0
+            files = [{"id": "1", "name": f"{MEAL_ID}.jpg"}, {"id": "2", "name": other}]
+            return httpx.Response(200, json=files if first_page else [])
+        if path.endswith(f"/{MEAL_ID}.jpg"):
+            return httpx.Response(200, content=stored)
+        if path.endswith(f"/{other}"):
+            return httpx.Response(200, content=jpeg)
+        if path.endswith("log_of_days"):
+            return httpx.Response(200, json=LOG)
+        if path.endswith("record_recognition"):
+            recorded.append(json.loads(request.content))
+            return httpx.Response(201)
+        return httpx.Response(200, json=[{"id": MEAL_ID}])
+
+    with client_for(internet) as client:
+        settled = client.post("/api/meals/recognition", headers=BEARER)
+        shown = client.get(PHOTO, headers=BEARER)
+        export = client.get("/api/export/everything", headers=BEARER)
+    assert settled.json() == [MEAL_ID]
+    assert recognised == []
+    assert recorded == [
+        {
+            "meal_id": MEAL_ID,
+            "dish_name": None,
+            "dish_portion": None,
+            "dish_foods": [],
+            "visible": [],
+            "hidden": [],
+        }
+    ]
+    assert shown.status_code == 415
+    archive = ZipFile(io.BytesIO(export.content))
+    assert archive.read(f"photos/{MEAL_ID}.jpg") == stored
+    assert archive.read(f"photos/{other}") == b"\xff\xd8" + SCANS + b"\xff\xd9"

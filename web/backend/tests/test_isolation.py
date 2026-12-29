@@ -30,7 +30,7 @@ if missing := [name for name in STACK if name not in os.environ]:
         pytest.fail(message)
     pytest.skip(message, allow_module_level=True)
 
-IMAGE = b"\xff\xd8\xff-meal"
+IMAGE = b"\xff\xd8\xff\xda\x00\x02-meal"
 TABLES_WITHOUT_RLS = """
     select relname from pg_class
     where relnamespace = 'gut_tracker'::regnamespace and relkind in ('r', 'p') and not relrowsecurity

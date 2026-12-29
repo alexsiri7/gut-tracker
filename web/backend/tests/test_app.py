@@ -919,3 +919,38 @@ def test_recognition_gives_up_when_too_many_run_at_once(client_for, monkeypatch)
     with client_for(internet) as client:
         assert client.post("/api/recognitions", content=JPEG, headers=BEARER).status_code == 503
         assert client.post("/api/meals/recognition", headers=BEARER).json() == []
+
+
+def test_a_refused_or_failed_recognition_frees_its_place(client_for, monkeypatch):
+    monkeypatch.setenv("REQUESTY_API_KEY", "key")
+    monkeypatch.setattr("recognition.CALLS_AT_ONCE", 1)
+    monkeypatch.setattr("recognition.CALLS_A_DAY", 1)
+    monkeypatch.setattr("recognition.TURN_SECONDS", 0)
+    replies = iter(
+        [
+            completion(json.dumps(DISH)),
+            httpx.Response(500),
+            httpx.Response(400),
+            completion(json.dumps(DISH)),
+        ]
+    )
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "router.eu.requesty.ai":
+            return next(replies)
+        user = request.headers["authorization"].removeprefix("Bearer ")
+        return httpx.Response(200, json={"id": user, "email": "a@example.com"})
+
+    with client_for(internet) as client:
+
+        def recognise(user: str) -> int:
+            headers = {"Authorization": f"Bearer {user}"}
+            return client.post("/api/recognitions", content=JPEG, headers=headers).status_code
+
+        assert recognise("1") == 200
+        # Refused by the daily quota without calling Requesty.
+        assert recognise("1") == 503
+        assert recognise("2") == 503
+        assert recognise("3") == 502
+        assert recognise("4") == 200
+    assert next(replies, None) is None

@@ -57,9 +57,10 @@ address. Postgres and storage policies enforce that, not the backend, so:
   `authenticated`. New tables are closed to the API until a migration grants them.
 - Views run as their creator and skip row-level security unless made with `security_invoker`, and
   functions are callable by any signed-in user, of the other apps too, until revoked from `public`.
-- Photos live in the private `gut-tracker-photos` bucket at `<user id>/<file name>`. The bucket takes
-  only JPEGs of up to 10 MB, and the backend checks the same. Fetch them with the user's session.
-  Never make public or signed URLs: they work for anyone who has the link.
+- Photos live in the private `gut-tracker-photos` bucket at `<user id>/<file name>`. The bucket
+  accepts uploads of up to 10 MB declared `image/jpeg` without checking the content; the backend
+  refuses a photo request body over 10 MB or that does not start as a JPEG. Fetch them with the
+  user's session. Never make public or signed URLs: they work for anyone who has the link.
 - A meal's photo is `<user id>/<meal id>.jpg`. The phone shrinks and re-encodes it before the upload,
   which also removes the location stored in it.
 - A meal's `foods` and `ingredients` hold only what the user entered or accepted. What recognition

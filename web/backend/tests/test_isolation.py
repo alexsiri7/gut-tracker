@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import socket
 import ssl
 import subprocess
 import threading
@@ -553,7 +554,7 @@ def test_the_refresh_of_all_users_is_closed_to_the_api(role, routine):
 def run_sleep_refresh(
     tmp_path: Path,
     owner_id: str,
-    responder: Callable[[str], tuple[int, str]],
+    responder: Callable[[str], tuple[int, str] | None] | None,
 ) -> tuple[list[str], bool]:
     """Run refresh_sleep_of against a local HTTPS proxy and return warnings and refused state."""
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
@@ -600,7 +601,13 @@ def run_sleep_refresh(
             self._reply()
 
         def _reply(self) -> None:
-            status, body = responder(urlsplit(self.path).path)
+            assert responder is not None
+            reply = responder(urlsplit(self.path).path)
+            if reply is None:
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            status, body = reply
             encoded = body.encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -611,65 +618,159 @@ def run_sleep_refresh(
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    warnings: list[str] = []
+    def execute_refresh(proxy: str) -> tuple[list[str], bool]:
+        warnings: list[str] = []
+        with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
+            db.add_notice_handler(
+                lambda diag: warnings.append(diag.message_primary) if diag.message_primary else None
+            )
+            db.execute(
+                "select extensions.http_set_curlopt('CURLOPT_PROXY', %s),"
+                " extensions.http_set_curlopt('CURLOPT_CAINFO', %s)",
+                (proxy, str(cert)),
+            )
+            db.execute(
+                "select gut_tracker.refresh_sleep_of(%s, 'google-token', 'id', 'secret')",
+                (owner_id,),
+            )
+            refused = db.execute(
+                "select refused from gut_tracker.google_health where user_id = %s",
+                (owner_id,),
+            ).fetchone()[0]
+        return warnings, refused
+
+    if responder is None:
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            port = unused.getsockname()[1]
+        return execute_refresh(f"http://127.0.0.1:{port}")
+
     with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            proxy = f"http://127.0.0.1:{server.server_address[1]}"
-            with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
-                db.add_notice_handler(
-                    lambda diag: (
-                        warnings.append(diag.message_primary) if diag.message_primary else None
-                    )
-                )
-                db.execute(
-                    "select extensions.http_set_curlopt('CURLOPT_PROXY', %s),"
-                    " extensions.http_set_curlopt('CURLOPT_CAINFO', %s)",
-                    (proxy, str(cert)),
-                )
-                db.execute(
-                    "select gut_tracker.refresh_sleep_of(%s, 'google-token', 'id', 'secret')",
-                    (owner_id,),
-                )
-                refused = db.execute(
-                    "select refused from gut_tracker.google_health where user_id = %s",
-                    (owner_id,),
-                ).fetchone()[0]
+            return execute_refresh(f"http://127.0.0.1:{server.server_address[1]}")
         finally:
             server.shutdown()
-    return warnings, refused
 
 
 @pytest.mark.parametrize(
-    ("token_reply", "sleep_reply", "marker", "expected_part", "expected_refused"),
+    (
+        "token_reply",
+        "sleep_reply",
+        "marker",
+        "expected_parts",
+        "forbidden_parts",
+        "expected_refused",
+    ),
     [
         (
             (400, '{"error":"invalid_grant","error_description":"secret-token-refusal"}'),
             (200, "{}"),
             "secret-token-refusal",
-            "401",
+            ["refresh token", "400", "invalid_grant"],
+            ["401"],
             True,
+        ),
+        (
+            (400, "<html>secret-token-html</html>"),
+            (200, "{}"),
+            "secret-token-html",
+            ["400", "token request"],
+            ["22P02"],
+            False,
         ),
         (
             (503, '{"error":"secret-token-outage"}'),
             (200, "{}"),
             "secret-token-outage",
-            "503",
+            ["503", "token request"],
+            [],
             False,
         ),
         (
-            (200, '{"access_token": "access"}'),
-            (403, '{"error":{"message":"secret-google-body"}}'),
+            None,
+            None,
+            "unused-marker",
+            ["token request", "XX000"],
+            [],
+            False,
+        ),
+        (
+            (200, "<html>secret-token-200-html</html>"),
+            (200, "{}"),
+            "secret-token-200-html",
+            ["token request", "22P02"],
+            [],
+            False,
+        ),
+        (
+            (
+                200,
+                '{"access_token": "access"}',
+            ),
+            (
+                403,
+                json.dumps(
+                    {
+                        "error": {
+                            "message": "secret-google-body",
+                            "status": "PERMISSION_DENIED",
+                            "details": [
+                                {"reason": "SERVICE_DISABLED"},
+                                {"reason": "secret-google-body"},
+                                {"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT"},
+                            ],
+                        }
+                    }
+                ),
+            ),
             "secret-google-body",
-            "403",
+            ["403", "PERMISSION_DENIED", "SERVICE_DISABLED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"],
+            [],
+            True,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (403, "<html>secret-non-json-refusal</html>"),
+            "secret-non-json-refusal",
+            ["403"],
+            ["22P02"],
+            True,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (
+                401,
+                '{"error":{"status":"secret-bad-shape","details":"bad","message":"secret-bad-shape"}}',
+            ),
+            "secret-bad-shape",
+            ["401"],
+            ["22P02"],
             True,
         ),
         (
             (200, '{"access_token": "access"}'),
             (503, '{"error":{"message":"secret-outage-body"}}'),
             "secret-outage-body",
-            "503",
+            ["503"],
+            [],
+            False,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            None,
+            "unused-marker",
+            ["sleep request", "XX000"],
+            [],
+            False,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (200, "<html>secret-sleep-200-html</html>"),
+            "secret-sleep-200-html",
+            ["sleep request", "22P02"],
+            [],
             False,
         ),
         (
@@ -691,13 +792,21 @@ def run_sleep_refresh(
                 ),
             ),
             "secret-db-error",
-            "22007",
+            ["recording", "22007"],
+            [],
             False,
         ),
     ],
 )
 def test_sleep_refresh_warnings_leave_cause_but_no_body_or_error_text(
-    supabase, tmp_path, token_reply, sleep_reply, marker, expected_part, expected_refused
+    supabase,
+    tmp_path,
+    token_reply,
+    sleep_reply,
+    marker,
+    expected_parts,
+    forbidden_parts,
+    expected_refused,
 ):
     person = sign_up(supabase)
     supabase.post(
@@ -709,12 +818,19 @@ def test_sleep_refresh_warnings_leave_cause_but_no_body_or_error_text(
         headers=person.headers,
     ).raise_for_status()
 
-    def responder(path: str) -> tuple[int, str]:
-        return token_reply if path == "/token" else sleep_reply
+    if token_reply is None:
+        responder = None
+    else:
+
+        def responder(path: str) -> tuple[int, str] | None:
+            return token_reply if path == "/token" else sleep_reply
 
     warnings, refused = run_sleep_refresh(tmp_path, person.id, responder)
     assert len(warnings) == 1
-    assert expected_part in warnings[0]
+    for part in expected_parts:
+        assert part in warnings[0]
+    for part in forbidden_parts:
+        assert part not in warnings[0]
     assert marker not in warnings[0]
     assert refused is expected_refused
 

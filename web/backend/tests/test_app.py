@@ -1,7 +1,11 @@
 import asyncio
 import io
 import json
+import os
+import socket
 import struct
+import subprocess
+import time
 from base64 import b64decode, urlsafe_b64encode
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -23,6 +27,7 @@ BEARER = {"Authorization": "Bearer token"}
 JPEG = b"\xff\xd8\xff"
 # The frontend takes its type of /api/config from this file.
 EXAMPLE_CONFIG = Path(__file__).parents[2] / "frontend/src/config.example.json"
+DOCKERFILE = Path(__file__).parents[2] / "Dockerfile"
 
 
 @pytest.fixture
@@ -1162,3 +1167,60 @@ def test_a_stored_non_jpeg_is_not_sent_or_shown_but_is_exported_as_stored(client
     archive = ZipFile(io.BytesIO(export.content))
     assert archive.read(f"photos/{MEAL_ID}.jpg") == stored
     assert archive.read("photos/meal.jpg") == b"\xff\xd8" + SCANS + b"\xff\xd9"
+
+
+def test_the_built_server_logs_warnings_but_no_query_strings():
+    cmd_line = next(
+        line.removeprefix("CMD ")
+        for line in DOCKERFILE.read_text().splitlines()
+        if line.startswith("CMD ")
+    )
+    cmd = json.loads(cmd_line)
+    with socket.socket() as free, socket.socket() as closed:
+        free.bind(("127.0.0.1", 0))
+        closed.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+        closed_port = closed.getsockname()[1]
+    env = {
+        **os.environ,
+        "PORT": str(port),
+        "SUPABASE_URL": f"http://127.0.0.1:{closed_port}",
+        "SUPABASE_PUBLISHABLE_KEY": "publishable",
+        "ALLOWED_EMAILS": "@example.com",
+    }
+    proc = subprocess.Popen(
+        cmd,
+        cwd=Path(__file__).parents[1],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        with httpx.Client(
+            base_url=f"http://127.0.0.1:{port}", timeout=5, trust_env=False
+        ) as client:
+            deadline = time.monotonic() + 10
+            while True:
+                assert proc.poll() is None, proc.communicate()[0]
+                try:
+                    health = client.get("/healthz", params={"code": "secret-consent-code"})
+                    if health.status_code == 200:
+                        break
+                except httpx.ConnectError:
+                    pass
+                assert time.monotonic() < deadline, "server did not start in time"
+                time.sleep(0.05)
+            client.get("/api/drinks", params={"day": "2026-03-01"})
+            client.post("/mcp", params={"state": "secret-state"}, headers=BEARER)
+    finally:
+        proc.terminate()
+        try:
+            output, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            output, _ = proc.communicate()
+    assert "secret-consent-code" not in output
+    assert "2026-03-01" not in output
+    assert "secret-state" not in output
+    assert "assistant_owner" in output

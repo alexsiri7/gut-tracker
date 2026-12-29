@@ -124,6 +124,13 @@ def test_storage_refuses_names_the_app_never_writes(supabase, name):
     assert list_folder(supabase, person.id, person.headers) == []
 
 
+def test_storage_refuses_upload_into_another_users_folder_with_own_id(supabase):
+    owner, other = sign_up(supabase), sign_up(supabase)
+    path = f"{owner.id}/{other.id}/{photo_name(uuid.uuid4())}"
+    assert upload(supabase, path, other.headers).is_client_error
+    assert list_folder(supabase, owner.id, owner.headers) == []
+
+
 def list_folder(supabase: httpx.Client, folder: str, headers: dict[str, str]) -> list[str]:
     response = supabase.post(
         "/storage/v1/object/list/gut-tracker-photos", json={"prefix": folder}, headers=headers

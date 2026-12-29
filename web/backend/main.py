@@ -48,7 +48,8 @@ PHOTOS_AT_ONCE = 1000
 # Bodies are held in memory, and some are read before sign-in is checked, so every route has a
 # limit.
 MOST_BYTES = 256 * 1024
-MOST_PHOTO_BYTES = 10 * 1024 * 1024
+MOST_PHOTO_BYTES = 10 * 1024 * 1024  # As in the bucket.
+JPEG_START = b"\xff\xd8\xff"
 
 # Every route that returns a user's data belongs on this router. The one exception is /mcp, where
 # assistants.McpEndpoint checks the assistant's token and that its owner is an allowed user.
@@ -204,6 +205,16 @@ class Meal(MealDetails):
 MEAL_COLUMNS = ",".join(Meal.model_fields)
 
 
+async def jpeg_body(request: Request) -> bytes:
+    body = await request.body()
+    if not body.startswith(JPEG_START):
+        raise HTTPException(415)
+    return body
+
+
+JpegBody = Annotated[bytes, Depends(jpeg_body)]
+
+
 def photo_name(meal_id: UUID) -> str:
     return f"{meal_id}.jpg"
 
@@ -300,9 +311,15 @@ class LateRecognition:
     """
 
     def __init__(
-        self, request: Request, db: Db, photos: MealPhotos, recognition: PhotoRecognition
+        self,
+        request: Request,
+        user: CurrentUser,
+        db: Db,
+        photos: MealPhotos,
+        recognition: PhotoRecognition,
     ) -> None:
         self.running: dict[UUID, asyncio.Task[bool]] = request.app.state.recognising
+        self.user = user
         self.db = db
         self.photos = photos
         self.recognition = recognition
@@ -339,7 +356,9 @@ class LateRecognition:
     async def _dish(self, meal_id: UUID) -> Dish:
         """An empty one if this photo can never be recognised, so that it is not tried forever."""
         try:
-            return await self.recognition.recognise(await self.photos.read(photo_name(meal_id)))
+            # Before the photo is read, so that waiting meals hold none in memory.
+            async with self.recognition.turn(self.user.id):
+                return await self.recognition.recognise(await self.photos.read(photo_name(meal_id)))
         except Unusable:
             return Dish()
         except HTTPException as error:
@@ -355,10 +374,11 @@ LATE_SECONDS = 50
 
 
 @signed_in.post("/recognitions", max_body_size=MOST_PHOTO_BYTES)
-async def recognise_photo(request: Request, recognition: PhotoRecognition) -> Dish:
+async def recognise_photo(jpeg: JpegBody, user: CurrentUser, recognition: PhotoRecognition) -> Dish:
     """What a photo shows, for a meal that is not saved yet. Nothing is stored."""
     try:
-        return await recognition.recognise(await request.body())
+        async with recognition.turn(user.id):
+            return await recognition.recognise(jpeg)
     except Unavailable as error:
         logger.warning("A photo could not be recognised: %r", error)
         raise HTTPException(503) from error
@@ -430,8 +450,8 @@ async def save_meal(
 
 
 @signed_in.put("/meals/{meal_id}/photo", status_code=204, max_body_size=MOST_PHOTO_BYTES)
-async def add_photo(meal_id: UUID, request: Request, photos: MealPhotos) -> None:
-    await photos.add(meal_id, await request.body())
+async def add_photo(meal_id: UUID, jpeg: JpegBody, photos: MealPhotos) -> None:
+    await photos.add(meal_id, jpeg)
 
 
 @signed_in.get("/meals/{meal_id}/photo")
@@ -439,7 +459,7 @@ async def read_photo(meal_id: UUID, photos: MealPhotos) -> Response:
     return Response(
         await photos.read(photo_name(meal_id)),
         media_type="image/jpeg",
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 

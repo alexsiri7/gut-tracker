@@ -57,8 +57,9 @@ address. Postgres and storage policies enforce that, not the backend, so:
   `authenticated`. New tables are closed to the API until a migration grants them.
 - Views run as their creator and skip row-level security unless made with `security_invoker`, and
   functions are callable by any signed-in user, of the other apps too, until revoked from `public`.
-- Photos live in the private `gut-tracker-photos` bucket at `<user id>/<file name>`. Fetch them with
-  the user's session. Never make public or signed URLs: they work for anyone who has the link.
+- Photos live in the private `gut-tracker-photos` bucket at `<user id>/<file name>`. The bucket takes
+  only JPEGs of up to 10 MB, and the backend checks the same. Fetch them with the user's session.
+  Never make public or signed URLs: they work for anyone who has the link.
 - A meal's photo is `<user id>/<meal id>.jpg`. The phone shrinks and re-encodes it before the upload,
   which also removes the location stored in it.
 - A meal's `foods` and `ingredients` hold only what the user entered or accepted. What recognition
@@ -67,7 +68,9 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - A coffee or glass of water in a meal counts like a tapped one. Read `coffees` and
   `glasses_of_water` of `meals` for them; the database counts the foods called `Coffee` or `Water`.
 - Recognition (`web/backend/recognition.py`) sends the photo and a fixed prompt to Requesty, in the
-  EU, and nothing else. Never add anything about the user, the meal or the log.
+  EU, and nothing else. Never add anything about the user, the meal or the log. It recognises at most
+  8 photos at once and 200 per user per UTC day, counted in memory; a waiting meal beyond that keeps
+  waiting.
 - A meal saved before its photo was recognised has `awaiting_recognition`. The backend fills it in
   after the save, with the user's token. If that fails, it tries again when the user opens Today.
 - The backend passes the user's own token, or the assistant's, on to Supabase. It never holds a

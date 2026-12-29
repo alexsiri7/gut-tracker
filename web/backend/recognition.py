@@ -1,8 +1,13 @@
 """What a photo of a meal shows, asked of an AI model through Requesty. It gets only the photo."""
 
+import asyncio
 import base64
 import logging
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 import httpx
@@ -15,6 +20,12 @@ logger = logging.getLogger(__name__)
 COMPLETIONS = "https://router.eu.requesty.ai/v1/chat/completions"
 MODEL = "vertex/gemini-3.8-flash@eu"
 TIMEOUT_SECONDS = 45
+# Every call costs money and holds a photo in memory. One opening of Today asks for up to
+# main.MOST_LATE_MEALS, so more than that have to fit at once.
+CALLS_AT_ONCE = 8
+CALLS_A_DAY = 200
+# With TIMEOUT_SECONDS, less than the phone waits (RECOGNITION_TIMEOUT in mealModel.ts).
+TURN_SECONDS = 10
 PROMPT = """\
 Describe the food and drink in this photo for a log of possible IBS triggers.
 
@@ -104,10 +115,36 @@ class Recognition:
     client: httpx.AsyncClient
     # None until the operator has set up the service (see README.md).
     key: str | None
+    places: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(CALLS_AT_ONCE))
+    day: date | None = None
+    calls: Counter[str] = field(default_factory=Counter)
 
     @property
     def is_set_up(self) -> bool:
         return bool(self.key)
+
+    @asynccontextmanager
+    async def turn(self, user_id: str) -> AsyncIterator[None]:
+        """Holds one of the places for a call, and counts it for the user, who is never sent.
+
+        The counts are in memory: they are of this process, and a release starts them again.
+        """
+        try:
+            async with asyncio.timeout(TURN_SECONDS):
+                await self.places.acquire()
+        except TimeoutError:
+            raise Unavailable("too many photos are being recognised") from None
+        try:
+            today = datetime.now(UTC).date()
+            if today != self.day:
+                self.day = today
+                self.calls.clear()
+            if self.calls[user_id] >= CALLS_A_DAY:
+                raise Unavailable("the user has had all recognitions of the day")
+            self.calls[user_id] += 1
+            yield
+        finally:
+            self.places.release()
 
     async def recognise(self, jpeg: bytes) -> Dish:
         if not self.is_set_up:

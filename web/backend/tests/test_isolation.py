@@ -88,6 +88,25 @@ def photo(supabase: httpx.Client, owner: Person) -> str:
     return path
 
 
+@pytest.mark.parametrize(
+    ("content", "content_type", "stored"),
+    [
+        (IMAGE.ljust(10 * 1024 * 1024, b"x"), "image/jpeg", True),
+        (IMAGE.ljust(10 * 1024 * 1024 + 1, b"x"), "image/jpeg", False),
+        (b"<script>", "text/html", False),
+    ],
+)
+def test_storage_itself_takes_only_jpegs_up_to_the_limit(supabase, content, content_type, stored):
+    person = sign_up(supabase)
+    response = supabase.post(
+        f"/storage/v1/object/gut-tracker-photos/{person.id}/file",
+        content=content,
+        headers={**person.headers, "Content-Type": content_type},
+    )
+    assert response.is_success is stored
+    assert list_folder(supabase, person.id, person.headers) == (["file"] if stored else [])
+
+
 def list_folder(supabase: httpx.Client, folder: str, headers: dict[str, str]) -> list[str]:
     response = supabase.post(
         "/storage/v1/object/list/gut-tracker-photos", json={"prefix": folder}, headers=headers

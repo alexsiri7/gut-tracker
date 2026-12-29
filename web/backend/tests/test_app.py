@@ -3,8 +3,10 @@ import json
 from base64 import urlsafe_b64encode
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -14,6 +16,7 @@ from fastapi.testclient import TestClient
 from main import create_app
 
 BEARER = {"Authorization": "Bearer token"}
+JPEG = b"\xff\xd8\xff"
 # The frontend takes its type of /api/config from this file.
 EXAMPLE_CONFIG = Path(__file__).parents[2] / "frontend/src/config.example.json"
 
@@ -190,7 +193,7 @@ def test_a_photo_counts_as_stored_only_if_storage_has_it(client_for, answer, sta
 
     address = "/api/meals/7c4c9d3e-0b51-4a4e-9a3f-5a5f0a7e3c11/photo"
     with client_for(supabase) as client:
-        assert client.put(address, content=b"jpeg", headers=BEARER).status_code == status
+        assert client.put(address, content=JPEG, headers=BEARER).status_code == status
 
 
 def test_a_code_google_refuses_is_not_reported_as_connected(client_for, monkeypatch):
@@ -280,7 +283,7 @@ def recognising(client_for, monkeypatch):
             if request.url.path == "/auth/v1/user":
                 return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
             if request.url.path.startswith("/storage/"):
-                return photo or httpx.Response(200, content=b"jpeg")
+                return photo or httpx.Response(200, content=JPEG)
             if request.method == "GET":
                 return httpx.Response(200, json=[{"id": MEAL_ID}])
             sent[request.url.path.rpartition("/")[2]].append(json.loads(request.content))
@@ -294,7 +297,7 @@ def recognising(client_for, monkeypatch):
 
 def test_a_recognised_dish_is_tidied_and_lists_each_coffee(recognising):
     with recognising(completion(json.dumps(DISH))) as (client, _):
-        dish = client.post("/api/recognitions", content=b"jpeg", headers=BEARER).json()
+        dish = client.post("/api/recognitions", content=JPEG, headers=BEARER).json()
     assert dish == {
         "name": "Coffee and cake",
         "portion": "small",
@@ -331,7 +334,7 @@ def test_a_saved_meal_waits_through_an_outage_only(recognising, answer, photo, s
 def test_without_a_key_a_meal_is_saved_to_fill_in_by_hand(recognising, monkeypatch):
     monkeypatch.delenv("REQUESTY_API_KEY")
     with recognising(completion(json.dumps(DISH))) as (client, sent):
-        photo = client.post("/api/recognitions", content=b"jpeg", headers=BEARER)
+        photo = client.post("/api/recognitions", content=JPEG, headers=BEARER)
         assert photo.status_code == 503
         saved = client.put(f"/api/meals/{MEAL_ID}", json=MEAL, headers=BEARER)
         assert saved.status_code == 204
@@ -639,7 +642,7 @@ def test_a_body_beyond_the_limit_is_refused(client_for, method, path, size, leng
 
 
 def test_the_largest_photo_is_stored(client_for):
-    photo = b"x" * (10 * KB * KB)
+    photo = JPEG.ljust(10 * KB * KB, b"x")
 
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/auth/v1/user":
@@ -652,7 +655,7 @@ def test_the_largest_photo_is_stored(client_for):
 
 
 def test_the_largest_photo_is_recognised(recognising):
-    photo = b"x" * (10 * KB * KB)
+    photo = JPEG.ljust(10 * KB * KB, b"x")
     with recognising(completion(json.dumps(DISH))) as (client, _):
         assert client.post("/api/recognitions", content=photo, headers=BEARER).status_code == 200
 
@@ -818,3 +821,101 @@ def test_naming_a_known_user_does_not_get_around_the_limit(refusing):
     forged = [client.get("/api/me", headers=session_of("1", "bad")).status_code for _ in range(61)]
     assert forged == [401] * 60 + [429]
     assert len(asked) == 61
+
+
+@pytest.mark.parametrize("body", [b"", b"text", b"\x89PNG\r\n\x1a\n"])
+@pytest.mark.parametrize(("method", "path"), [("PUT", PHOTO), ("POST", "/api/recognitions")])
+def test_only_a_jpeg_is_taken_as_a_photo(client_for, method, path, body):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/auth/v1/user", "the body was passed on"
+        return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+
+    # What the request says of itself does not count.
+    headers = {**BEARER, "Content-Type": "image/jpeg"}
+    with client_for(supabase) as client:
+        assert client.request(method, path, content=body, headers=headers).status_code == 415
+
+
+def test_a_browser_does_not_guess_what_a_photo_is(recognising):
+    with recognising(completion(None)) as (client, _):
+        response = client.get(PHOTO, headers=BEARER)
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_a_user_gets_a_number_of_recognitions_a_day(client_for, monkeypatch):
+    monkeypatch.setenv("REQUESTY_API_KEY", "key")
+    monkeypatch.setattr("recognition.CALLS_A_DAY", 2)
+    asked = []
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "router.eu.requesty.ai":
+            asked.append(request)
+            return completion(json.dumps(DISH))
+        if request.url.path == "/auth/v1/user":
+            user = request.headers["authorization"].removeprefix("Bearer ")
+            return httpx.Response(200, json={"id": user, "email": "a@example.com"})
+        if request.url.path.startswith("/storage/"):
+            return httpx.Response(200, content=JPEG)
+        return httpx.Response(200, json=[{"id": MEAL_ID}])
+
+    with client_for(internet) as client:
+
+        def recognise(user: str) -> int:
+            headers = {"Authorization": f"Bearer {user}"}
+            return client.post("/api/recognitions", content=JPEG, headers=headers).status_code
+
+        def settled(user: str) -> list[str]:
+            headers = {"Authorization": f"Bearer {user}"}
+            return client.post("/api/meals/recognition", headers=headers).json()
+
+        assert recognise("1") == 200
+        assert settled("1") == [MEAL_ID]
+        assert recognise("1") == 503
+        # The meal still waits, for another day.
+        assert settled("1") == []
+        assert len(asked) == 2
+        assert recognise("2") == 200
+        client.app.state.recognition.day -= timedelta(days=1)
+        assert settled("1") == [MEAL_ID]
+
+
+def test_waiting_meals_are_recognised_a_few_at_a_time(client_for, monkeypatch):
+    monkeypatch.setenv("REQUESTY_API_KEY", "key")
+    monkeypatch.setattr("recognition.CALLS_AT_ONCE", 2)
+    meals = [str(UUID(int=number)) for number in range(5)]
+    photos_held = most_held = 0
+
+    async def internet(request: httpx.Request) -> httpx.Response:
+        nonlocal photos_held, most_held
+        if request.url.host == "router.eu.requesty.ai":
+            await asyncio.sleep(0.02)
+            photos_held -= 1
+            return completion(json.dumps(DISH))
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        if request.url.path.startswith("/storage/"):
+            photos_held += 1
+            most_held = max(most_held, photos_held)
+            return httpx.Response(200, content=JPEG)
+        return httpx.Response(200, json=[{"id": meal} for meal in meals])
+
+    with client_for(internet) as client:
+        assert client.post("/api/meals/recognition", headers=BEARER).json() == meals
+    assert most_held == 2
+
+
+def test_recognition_gives_up_when_too_many_run_at_once(client_for, monkeypatch):
+    monkeypatch.setenv("REQUESTY_API_KEY", "key")
+    monkeypatch.setattr("recognition.CALLS_AT_ONCE", 0)
+    monkeypatch.setattr("recognition.TURN_SECONDS", 0)
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        assert request.url.host != "router.eu.requesty.ai"
+        assert not request.url.path.startswith("/storage/")
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return httpx.Response(200, json=[{"id": MEAL_ID}])
+
+    with client_for(internet) as client:
+        assert client.post("/api/recognitions", content=JPEG, headers=BEARER).status_code == 503
+        assert client.post("/api/meals/recognition", headers=BEARER).json() == []

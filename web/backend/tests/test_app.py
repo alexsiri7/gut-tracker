@@ -631,7 +631,36 @@ def test_pages_get_the_app(client_for, page):
         response = client.get(page)
         assert response.text == "the app"
         assert response.headers["cache-control"] == "no-cache"
-        assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+
+
+@pytest.mark.parametrize("path", ["/", "/assets/app.js", "/api/me", "/api/none", "/mcp"])
+def test_every_answer_limits_what_the_browser_does_with_it(client_for, path):
+    with client_for(supabase_down) as client:
+        headers = client.get(path).headers
+    policy = dict(rule.split(" ", 1) for rule in headers["content-security-policy"].split("; "))
+    assert policy["default-src"] == policy["frame-ancestors"] == "'none'"
+    assert policy["script-src"] == "'self'"
+    assert policy["connect-src"] == "'self' https://supabase.test"
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["referrer-policy"] == "no-referrer"
+    assert headers["strict-transport-security"] == "max-age=31536000"
+
+
+def test_a_users_data_is_not_kept_by_the_browser(client_for):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return account()
+        return httpx.Response(200, json=[])
+
+    with client_for(supabase) as client:
+        for path in ("/api/me", "/api/drinks?day=2026-01-01", "/api/suspects"):
+            response = client.get(path, headers=BEARER)
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+    with client_for(lambda _: owned_by("a@example.com")) as client:
+        response = ask_mcp(client)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
 
 
 def test_built_assets_are_cached_for_good(client_for):

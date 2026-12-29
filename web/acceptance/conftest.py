@@ -13,7 +13,7 @@ import httpx
 import psycopg
 import pytest
 from PIL import Image
-from playwright.sync_api import Browser, expect, sync_playwright
+from playwright.sync_api import Browser, ConsoleMessage, expect, sync_playwright
 
 from assistant import Assistant
 from clock import TIME_ZONE, at
@@ -128,6 +128,11 @@ def new_phone(browser: Browser, address: str, supabase: httpx.Client) -> Iterato
     a new account if theirs is gone.
     """
     contexts = []
+    blocked = []
+
+    def note_blocked(message: ConsoleMessage) -> None:
+        if "Content Security Policy" in message.text:
+            blocked.append(message.text)
 
     def make(email: str | None = None, time_zone: ZoneInfo = TIME_ZONE) -> Phone:
         email = email or f"{uuid.uuid4()}@example.com"
@@ -147,6 +152,7 @@ def new_phone(browser: Browser, address: str, supabase: httpx.Client) -> Iterato
                 "origins": [{"origin": address, "localStorage": [stored]}],
             },
         )
+        context.on("console", note_blocked)
         contexts.append(context)
         user_id, access_token = session.json()["user"]["id"], session.json()["access_token"]
         phone = Phone(context.new_page(), address, user_id, email, access_token)
@@ -160,6 +166,8 @@ def new_phone(browser: Browser, address: str, supabase: httpx.Client) -> Iterato
     yield make
     for context in contexts:
         context.close()
+    # The app may show nothing wrong when the browser refuses it something.
+    assert not blocked
 
 
 @pytest.fixture

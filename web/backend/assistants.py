@@ -11,7 +11,7 @@ from typing import Annotated, Any, Self
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, FastAPI, Form, Request, Response
+from fastapi import APIRouter, FastAPI, Form, Request
 from fastapi.responses import JSONResponse
 from pydantic import (
     AfterValidator,
@@ -32,7 +32,6 @@ from limits import Checks
 MCP_PATH = "/mcp"
 RESOURCE_METADATA = f"/.well-known/oauth-protected-resource{MCP_PATH}"
 MOST_REGISTRATION_BYTES = 16 * 1024
-NO_STORE = {"Cache-Control": "no-store"}
 
 # None of these addresses returns a user's data.
 oauth = APIRouter()
@@ -134,8 +133,7 @@ def own_address(request: Request) -> str:
 
 
 @oauth.get(RESOURCE_METADATA)
-async def describe_resource(request: Request, response: Response) -> dict[str, Any]:
-    response.headers.update(NO_STORE)
+async def describe_resource(request: Request) -> dict[str, Any]:
     app = own_address(request)
     return {
         "resource": f"{app}{MCP_PATH}",
@@ -146,8 +144,7 @@ async def describe_resource(request: Request, response: Response) -> dict[str, A
 
 
 @oauth.get("/.well-known/oauth-authorization-server")
-async def describe_authorization(request: Request, response: Response) -> dict[str, Any]:
-    response.headers.update(NO_STORE)
+async def describe_authorization(request: Request) -> dict[str, Any]:
     app = own_address(request)
     return {
         "issuer": app,
@@ -205,7 +202,7 @@ async def exchange_code(
     if token is None:
         return oauth_error("invalid_grant")
     allowance.give_back()
-    return JSONResponse({"access_token": token, "token_type": "Bearer"}, headers=NO_STORE)
+    return JSONResponse({"access_token": token, "token_type": "Bearer"})
 
 
 class McpEndpoint:
@@ -227,7 +224,7 @@ class McpEndpoint:
         if token:
             challenge += ', error="invalid_token"'
         refusal = JSONResponse(
-            {"error": "unauthorized"}, 401, headers={"WWW-Authenticate": challenge, **NO_STORE}
+            {"error": "unauthorized"}, 401, headers={"WWW-Authenticate": challenge}
         )
         await refusal(scope, receive, send)
 

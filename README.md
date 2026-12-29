@@ -83,6 +83,12 @@ address. Postgres and storage policies enforce that, not the backend, so:
   exception is `/mcp`, which takes no session: `McpEndpoint` in `web/backend/assistants.py` lets in
   only a token of an assistant that was not revoked and whose owner is in `ALLOWED_EMAILS` with a
   confirmed address.
+- `web/backend/response_headers.py` sets the security headers and `Cache-Control: no-store` on
+  every answer from the app and its routes (unless the answer already set `Cache-Control`), except
+  the framework's fixed-text declared-length 413 and unhandled 500 sent outside added middleware.
+  Anything new the pages load or connect to — another site, an inline script or style, a `data:`
+  image, a worker — must be added to `page_policy`. Vite's development server does not send the
+  policy, so try such a change in the built app.
 - An entry stores its time and the phone's UTC offset then. Its day is derived from both, as in
   `drinks`. Go by that day, never by the server's date.
 - The table of a new kind of log entry goes into `sleep_import_start`: sleep is imported from the

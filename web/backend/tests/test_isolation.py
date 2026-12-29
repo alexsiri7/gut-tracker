@@ -722,6 +722,27 @@ def test_sleep_refresh_skips_an_unopenable_token_without_calling_google(supabase
     assert refused is False
 
 
+def test_disconnect_warns_and_deletes_an_unopenable_token(supabase):
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    warnings: list[str] = []
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.add_notice_handler(
+            lambda diag: warnings.append(diag.message_primary) if diag.message_primary else None
+        )
+        db.execute("delete from vault.secrets where name = 'gut-tracker-google-health-token-key'")
+        db.execute("select set_config('request.jwt.claim.sub', %s, true)", (person.id,))
+        db.execute("set local role authenticated")
+        tokens = db.execute("select * from gut_tracker.disconnect_google_health()").fetchall()
+        remaining = db.execute("select 1 from gut_tracker.google_health").fetchall()
+        db.rollback()
+    assert tokens == []
+    assert remaining == []
+    assert len(warnings) == 1 and "google-token" not in warnings[0]
+
+
 def run_sleep_refresh(
     tmp_path: Path,
     owner_id: str,

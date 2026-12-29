@@ -1,13 +1,16 @@
 -- Encrypts gut_tracker.google_health.refresh_token with a key in Vault, bound to its owner, so a
 -- dump or stolen backup of the data does not reveal the token even with the Google client secret.
 --
--- Not protected (accepted by the owner on #55):
+-- Not protected:
 -- - Someone with full control of the database can still open tokens, since the hourly refresh runs
---   there.
--- - Backups made before this migration keep the plain token.
+--   there (accepted by the owner on #55).
+-- - Backups made before this migration keep the plain token (accepted by the owner on #55).
+-- - A signed-in user (anyone holding their session) can still open their own token through the Data
+--   API (own_token, disconnect_google_health), permanently.
 --
--- Until release 2, the Data API still shows a signed-in user their own token opened, so that the
--- version running before this release can still revoke it on disconnect.
+-- Until release 2 removes the temporary cast, reading the refresh_token column through the Data API
+-- also shows it opened, so that the version running before this release can still revoke it on
+-- disconnect. Release 2 stops only that column read.
 
 -- Extension belongs to the whole project. The other apps are not affected.
 create extension if not exists pgcrypto with schema extensions;
@@ -78,11 +81,21 @@ create trigger seal_token before insert or update of refresh_token on gut_tracke
   for each row execute function gut_tracker.seal_google_health();
 
 create function gut_tracker.disconnect_google_health() returns setof text
-language sql volatile set search_path = '' as $$
-  with gone as (
+language plpgsql volatile set search_path = '' as $$
+declare
+  token text;
+begin
+  for token in
     delete from gut_tracker.google_health where user_id = auth.uid()
-    returning gut_tracker.own_token(refresh_token) as token)
-  select token from gone where token is not null
+    returning gut_tracker.own_token(refresh_token)
+  loop
+    if token is null then
+      raise warning 'the stored Google Health access cannot be opened';
+    else
+      return next token;
+    end if;
+  end loop;
+end
 $$;
 
 revoke execute on function gut_tracker.seal_token, gut_tracker.open_token,

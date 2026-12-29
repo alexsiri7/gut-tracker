@@ -40,15 +40,16 @@ before=$(query "$others")
 mkdir "$before_seal/migrations"
 cp migrate.sh "$before_seal/"
 for file in migrations/*.sql; do
-  if [[ $(basename "$file") < 20261229180000 ]]; then
-    cp "$file" "$before_seal/migrations/"
-  fi
+  [[ $file == *_sealed_google_token.sql ]] && break
+  cp "$file" "$before_seal/migrations/"
 done
 "$before_seal/migrate.sh" "$url"
 query "insert into auth.users (id, email) values ('$upgrade_user', 'sealed@example.com')
     on conflict do nothing;
   insert into gut_tracker.google_health (user_id, refresh_token)
     values ('$upgrade_user', 'stored-before');"
+[ "$(query "select refresh_token::text from gut_tracker.google_health where user_id = '$upgrade_user'")" = "stored-before" ] \
+  || fail "Pre-sealing setup did not leave a plain token stored."
 
 ./migrate.sh "$url"
 [ "$(query "select refresh_token::text not like '%stored-before%'

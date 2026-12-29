@@ -120,11 +120,15 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - `gut_tracker.google_health.refresh_token` is stored encrypted (sealed to its owner with the Vault
   secret `gut-tracker-google-health-token-key`), so a dump or stolen backup of the data does not
   reveal it even with the Google client secret. Someone with full control of the database can still
-  open it because the hourly refresh runs there, and backups made before sealing keep the plain
-  token. Only `gut_tracker.open_token` and `gut_tracker.own_token` open it. Never delete or change
-  `gut-tracker-google-health-token-key`; restoring the data into another project without it means
-  connected users must reconnect. Until release 2 removes the temporary cast, the Data API still
-  shows a signed-in user their own token opened, for the version that ran before.
+  open it because the hourly refresh runs there, backups made before sealing keep the plain token,
+  and a signed-in user (anyone holding their session) can still open their own token through the
+  Data API (`gut_tracker.own_token`, `gut_tracker.disconnect_google_health`), permanently. Only
+  `gut_tracker.open_token` and `gut_tracker.own_token` open it. Never delete or change
+  `gut-tracker-google-health-token-key`: if it is missing (such as after restoring into another
+  project without it), create a new secret under that name first so connecting works again, and
+  previously connected users must disconnect and reconnect. Until release 2 removes the temporary
+  cast, reading the `refresh_token` column through the Data API also shows it opened, for the
+  version that ran before; release 2 stops only that column read.
 - Releases migrate before they deploy, so a migration must work with the version still running.
 
 ### Run and test locally

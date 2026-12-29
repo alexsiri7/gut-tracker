@@ -3,13 +3,18 @@
 import io
 import json
 import os
+import ssl
+import subprocess
+import threading
 import time
 import uuid
 from base64 import urlsafe_b64encode
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
@@ -543,6 +548,175 @@ def test_the_refresh_of_all_users_is_closed_to_the_api(role, routine):
             (role, routine),
         )
         assert allowed.fetchall() == [(False,)]
+
+
+def run_sleep_refresh(
+    tmp_path: Path,
+    owner_id: str,
+    responder: Callable[[str], tuple[int, str]],
+) -> tuple[list[str], bool]:
+    """Run refresh_sleep_of against a local HTTPS proxy and return warnings and refused state."""
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            key,
+            "-out",
+            cert,
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=google",
+            "-addext",
+            "subjectAltName=DNS:oauth2.googleapis.com,DNS:health.googleapis.com",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_CONNECT(self) -> None:
+            self.send_response(200, "Connection Established")
+            self.end_headers()
+            self.connection = tls.wrap_socket(self.connection, server_side=True)
+            self.rfile = self.connection.makefile("rb", self.rbufsize)
+            self.wfile = self.connection.makefile("wb", self.wbufsize)
+            self.close_connection = False
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            self._reply()
+
+        def do_GET(self) -> None:
+            self._reply()
+
+        def _reply(self) -> None:
+            status, body = responder(urlsplit(self.path).path)
+            encoded = body.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    warnings: list[str] = []
+    with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            proxy = f"http://127.0.0.1:{server.server_address[1]}"
+            with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
+                db.add_notice_handler(
+                    lambda diag: (
+                        warnings.append(diag.message_primary) if diag.message_primary else None
+                    )
+                )
+                db.execute(
+                    "select extensions.http_set_curlopt('CURLOPT_PROXY', %s),"
+                    " extensions.http_set_curlopt('CURLOPT_CAINFO', %s)",
+                    (proxy, str(cert)),
+                )
+                db.execute(
+                    "select gut_tracker.refresh_sleep_of(%s, 'google-token', 'id', 'secret')",
+                    (owner_id,),
+                )
+                refused = db.execute(
+                    "select refused from gut_tracker.google_health where user_id = %s",
+                    (owner_id,),
+                ).fetchone()[0]
+        finally:
+            server.shutdown()
+    return warnings, refused
+
+
+@pytest.mark.parametrize(
+    ("token_reply", "sleep_reply", "marker", "expected_part", "expected_refused"),
+    [
+        (
+            (400, '{"error":"invalid_grant","error_description":"secret-token-refusal"}'),
+            (200, "{}"),
+            "secret-token-refusal",
+            "401",
+            True,
+        ),
+        (
+            (503, '{"error":"secret-token-outage"}'),
+            (200, "{}"),
+            "secret-token-outage",
+            "503",
+            False,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (403, '{"error":{"message":"secret-google-body"}}'),
+            "secret-google-body",
+            "403",
+            True,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (503, '{"error":{"message":"secret-outage-body"}}'),
+            "secret-outage-body",
+            "503",
+            False,
+        ),
+        (
+            (200, '{"access_token": "access"}'),
+            (
+                200,
+                json.dumps(
+                    {
+                        "dataPoints": [
+                            {
+                                "sleep": {
+                                    "interval": {"startTime": "secret-db-error"},
+                                    "metadata": {"mainSleep": True, "processed": True},
+                                    "summary": {"minutesAsleep": 60},
+                                }
+                            }
+                        ]
+                    }
+                ),
+            ),
+            "secret-db-error",
+            "22007",
+            False,
+        ),
+    ],
+)
+def test_sleep_refresh_warnings_leave_cause_but_no_body_or_error_text(
+    supabase, tmp_path, token_reply, sleep_reply, marker, expected_part, expected_refused
+):
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    supabase.post(
+        "/rest/v1/drinks",
+        json={"kind": "coffee", "had_at": "2026-01-01T12:00:00Z", "utc_offset_minutes": 0},
+        headers=person.headers,
+    ).raise_for_status()
+
+    def responder(path: str) -> tuple[int, str]:
+        return token_reply if path == "/token" else sleep_reply
+
+    warnings, refused = run_sleep_refresh(tmp_path, person.id, responder)
+    assert len(warnings) == 1
+    assert expected_part in warnings[0]
+    assert marker not in warnings[0]
+    assert refused is expected_refused
 
 
 @pytest.fixture

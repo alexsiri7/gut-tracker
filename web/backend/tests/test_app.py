@@ -267,6 +267,35 @@ def test_the_first_import_records_a_refusal_but_not_an_outage(
     assert calls == [{"token": "refresh", "data_points": points} for points in recorded]
 
 
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_sleep_import_leaves_its_status_but_no_body_in_the_log(
+    client_for, monkeypatch, caplog, status
+):
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_ID", "id")
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_SECRET", "secret")
+    marker = "secret-google-body"
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "access", "refresh_token": "refresh"})
+        if request.url.host == "health.googleapis.com":
+            return httpx.Response(
+                status,
+                json={"error": {"code": status, "message": marker, "status": "PERMISSION_DENIED"}},
+            )
+        if request.url.path == "/rest/v1/rpc/sleep_import_start":
+            return httpx.Response(200, json="2026-01-01")
+        return account()
+
+    consent = {"code": "code", "redirect_uri": "https://app.test/settings"}
+    with client_for(internet) as client:
+        assert client.post("/api/google-health", json=consent, headers=BEARER).status_code == 204
+    causes = [record.getMessage() for record in caplog.records if record.name == "google_health"]
+    assert len(causes) == 1
+    assert str(status) in causes[0]
+    assert marker not in caplog.text
+
+
 MEAL_ID = "7c4c9d3e-0b51-4a4e-9a3f-5a5f0a7e3c11"
 MEAL = {
     "name": None,

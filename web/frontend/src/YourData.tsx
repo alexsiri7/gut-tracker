@@ -90,7 +90,8 @@ export function YourData({ send, onDeleted }: { send: Send; onDeleted: () => voi
         </p>
         <p>
           It also disconnects Google Health and revokes every AI assistant. Your account stays, so you
-          can sign in and start again.
+          can sign in and start again. Your choice about photo recognition is deleted too, so it is
+          on again if you come back.
         </p>
         <div className="actions">
           <button type="button" onClick={() => confirmation.current?.close()}>

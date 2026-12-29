@@ -69,6 +69,49 @@ def test_photo_recognised(new_phone, recognition, google, photo):
         assert not image.getexif().get_ifd(0x8825), "the photo still says where it was taken"
 
 
+def test_told_before_a_photo_is_sent(phone):
+    expect(phone.recognition_notice).to_be_visible()
+    phone.recognition_notice.get_by_role("link", name="About photo recognition").click()
+    expect(phone.page.get_by_role("heading", name="Settings")).to_be_visible()
+    expect(phone.page.get_by_role("button", name="Turn off photo recognition")).to_be_visible()
+
+
+def test_recognition_turned_off(phone, recognition, photo):
+    recognition.sees(Dish("Chicken tikka", foods=("Curry",)))
+    phone.turn_off_recognition()
+    phone.open_today()
+    phone.take_photo(photo)
+    expect(phone.page.get_by_text("Photo recognition is off.")).to_be_visible()
+    phone.save()
+
+    phone.open_today()
+    phone.page.wait_for_load_state("networkidle")
+    assert recognition.requests == []
+
+
+def test_turned_off_while_a_meal_waits(phone, recognition, photo):
+    recognition.hold()
+    phone.take_photo(photo)
+    phone.save()
+    recognition.finish()
+    phone.open_today()
+    expect(phone.entries).to_contain_text("Foods not recognised yet")
+    phone.page.wait_for_load_state("networkidle")
+
+    phone.turn_off_recognition()
+    recognition.requests.clear()
+    recognition.sees(Dish("Chicken tikka", foods=("Curry",)))
+    phone.eventually(lambda: expect(phone.entries).not_to_contain_text("Foods not recognised yet"))
+    assert recognition.requests == []
+
+    phone.turn_on_recognition()
+    phone.open_today()
+    phone.page.wait_for_load_state("networkidle")
+    assert recognition.requests == []
+    phone.take_photo(photo)
+    expect(phone.listed("Curry")).to_be_visible()
+
+
 def test_unapproved_connection(address):
     headers = {"Accept": "application/json, text/event-stream"}
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}

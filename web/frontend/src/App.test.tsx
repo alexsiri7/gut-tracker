@@ -170,6 +170,28 @@ test('an assistant that could not be revoked stays listed and says so', async ()
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('photo recognition stays as it was and says so when the change fails', async () => {
+  let enabled = true
+  let works = false
+  serverAnswers(async (path, init) => {
+    if (path === '/api/photo-recognition' && init.method === 'PUT') {
+      if (!works) return new Response(null, { status: 503 })
+      enabled = JSON.parse(String(init.body)).enabled
+      return new Response(null, { status: 204 })
+    }
+    if (path === '/api/photo-recognition') return new Response(JSON.stringify({ enabled }))
+    return new Response(path === '/api/assistants' ? '[]' : '{}')
+  })
+  open('/settings', SESSION)
+  ;(await button('Turn off photo recognition')).click()
+  expect((await screen.findByRole('alert')).textContent).toContain('could not be turned off')
+  screen.getByText('Photo recognition is on.')
+  works = true
+  ;(await button('Turn off photo recognition')).click()
+  await screen.findByText(/Photo recognition is off/)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 test('a deletion the server does not confirm says so and can be repeated', async () => {
   // jsdom has no modal dialogs.
   HTMLDialogElement.prototype.showModal = function () {

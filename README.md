@@ -78,6 +78,9 @@ address. Postgres and storage policies enforce that, not the backend, so:
   EU, and nothing else. Never add anything about the user, the meal or the log. It recognises at most
   8 photos at once and 200 per user per UTC day, counted in memory; a waiting meal beyond that keeps
   waiting.
+- A user can turn recognition off, stored in `gut_tracker.photo_recognition` (no row means on).
+  Anything that sends a photo must ask `recognition_is_on` in `web/backend/late_recognition.py`
+  directly before it does. A waiting meal is then settled unrecognised.
 - A meal saved before its photo was recognised has `awaiting_recognition`. The backend
   (`web/backend/late_recognition.py`) fills it in after the save, with the user's token. If that
   fails, it tries again when the user opens Today.

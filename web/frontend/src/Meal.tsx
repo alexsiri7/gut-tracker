@@ -22,8 +22,9 @@ import {
   withItem,
 } from './mealModel'
 import { type OnSaveEndedAway, useSave } from './useSave'
+import { getPhotoRecognition } from './PhotoRecognition'
 
-type Recognition = Dish | 'running' | 'failed'
+type Recognition = Dish | 'running' | 'failed' | 'off'
 
 const LONGEST_EDGE = 1600
 // The limits of the meals table.
@@ -53,6 +54,12 @@ export function NewMeal({ photo, ...props }: Props & { photo: File }) {
     if (!jpeg) return
     const closed = new AbortController()
     async function recognise() {
+      const enabled = await getPhotoRecognition(send)
+      if (closed.signal.aborted) return
+      if (enabled === false) {
+        setRecognition('off')
+        return
+      }
       const response = await send('/api/recognitions', {
         method: 'POST',
         headers: { 'Content-Type': 'image/jpeg' },
@@ -385,6 +392,7 @@ async function shrink(photo: File): Promise<Blob> {
 function statusText(meal: Meal, recognition?: Recognition): string {
   if (recognition === 'running') return 'Recognising the photo. You can save already.'
   if (recognition === 'failed') return 'The photo could not be recognised. Add foods by hand.'
+  if (recognition === 'off') return 'Photo recognition is off. Add foods by hand.'
   if (recognition?.foods.length === 0) return 'No food was recognised. Add foods by hand.'
   if (meal.awaiting_recognition) return 'Foods will be filled in later.'
   return isUnchecked(meal) ? 'Not checked yet. Saving accepts these.' : ''

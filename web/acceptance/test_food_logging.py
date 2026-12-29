@@ -244,6 +244,23 @@ def test_recognition_fails(phone, photo):
     expect(meal).to_contain_text("Honey")
 
 
+def test_recognition_is_off(phone, recognition, photo):
+    recognition.sees(CURRY)
+    phone.turn_off_recognition()
+    phone.open_today()
+    phone.take_photo(photo)
+    expect(phone.page.get_by_text("Photo recognition is off.")).to_be_visible()
+    phone.add_food("Porridge")
+    phone.add_ingredient("Honey")
+    phone.save()
+
+    phone.open_today()
+    meal = phone.entries
+    expect(meal).to_contain_text("Porridge")
+    expect(meal).to_contain_text("Honey")
+    expect(phone.photo_of(meal)).not_to_have_js_property("naturalWidth", 0)
+
+
 def test_saved_meal_corrected(phone, photo):
     """The part of "Corrected later" that shows in the log."""
     phone.log_meal(photo, "Soup", foods=("Leek soup",), ingredients=("Onion",))

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
 
+import httpx
 import pytest
 
 from database import DatabaseUnavailable, SessionRefused
@@ -20,10 +21,14 @@ class FakeDb:
         self.fail = fail
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
 
-    async def ask(self, method: str, table: str, **options: Any) -> None:
+    async def ask(self, method: str, table: str, **options: Any) -> httpx.Response | None:
         if self.fail is not None:
             raise self.fail
+        if table == "photo_recognition":
+            # No stored choice, so recognition is on.
+            return httpx.Response(200, json=[])
         self.calls.append((method, table, options))
+        return None
 
 
 class FakePhotos:

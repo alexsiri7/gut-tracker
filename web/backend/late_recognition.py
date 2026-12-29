@@ -20,6 +20,12 @@ MOST_LATE_MEALS = 5
 LATE_SECONDS = 50
 
 
+async def recognition_is_on(db: Database) -> bool:
+    """Whether the caller's photos may be sent to the service: until they turn it off."""
+    rows = (await db.ask("GET", "photo_recognition", params={"select": "enabled"})).json()
+    return rows[0]["enabled"] if rows else True
+
+
 class LateRecognition:
     """Fills in meals that were saved before their photo was recognised.
 
@@ -71,11 +77,16 @@ class LateRecognition:
         return True
 
     async def _dish(self, meal_id: UUID) -> Dish:
-        """An empty one if this photo can never be recognised, so that it is not tried forever."""
+        """An empty one if this photo can never be recognised or recognition is off, so that it is
+        not tried forever.
+        """
         try:
             # Before the photo is read, so that waiting meals hold none in memory.
             async with self.recognition.turn(self.user_id):
-                return await self.recognition.recognise(await self.photos.read(photo_name(meal_id)))
+                photo = await self.photos.read(photo_name(meal_id))
+                if not await recognition_is_on(self.db):
+                    return Dish()
+                return await self.recognition.recognise(photo)
         except (Unusable, PhotoMissing, NotJpeg):
             return Dish()
 

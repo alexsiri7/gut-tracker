@@ -377,6 +377,8 @@ def recognising(client_for, monkeypatch):
                 return account()
             if request.url.path.startswith("/storage/"):
                 return photo or httpx.Response(200, content=JPEG)
+            if request.url.path.endswith("/photo_recognition"):
+                return httpx.Response(200, json=[])
             if request.method == "GET":
                 return httpx.Response(200, json=[{"id": MEAL_ID}])
             sent[request.url.path.rpartition("/")[2]].append(json.loads(request.content))
@@ -433,6 +435,58 @@ def test_without_a_key_a_meal_is_saved_to_fill_in_by_hand(recognising, monkeypat
         assert saved.status_code == 204
         assert client.post("/api/meals/recognition", headers=BEARER).json() == []
     assert [meal["awaiting_recognition"] for meal in sent["meals"]] == [False]
+
+
+@pytest.mark.parametrize(
+    ("choice", "photo_status", "settled", "recorded"),
+    [
+        (
+            httpx.Response(200, json=[{"enabled": False}]),
+            409,
+            [MEAL_ID],
+            [
+                {
+                    "meal_id": MEAL_ID,
+                    "dish_name": None,
+                    "dish_portion": None,
+                    "dish_foods": [],
+                    "visible": [],
+                    "hidden": [],
+                }
+            ],
+        ),
+        (httpx.Response(503), 503, [], []),
+    ],
+)
+def test_a_photo_is_not_sent_when_recognition_is_off_or_unread(
+    client_for, monkeypatch, choice, photo_status, settled, recorded
+):
+    monkeypatch.setenv("REQUESTY_API_KEY", "key")
+    asked, got_recorded = [], []
+
+    def internet(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "router.eu.requesty.ai":
+            asked.append(request)
+            return completion(json.dumps(DISH))
+        if request.url.path == "/auth/v1/user":
+            return account()
+        if request.url.path.endswith("/photo_recognition"):
+            return choice
+        if request.url.path.startswith("/storage/"):
+            return httpx.Response(200, content=JPEG)
+        if request.url.path.endswith("/record_recognition"):
+            got_recorded.append(json.loads(request.content))
+            return httpx.Response(201)
+        return httpx.Response(200, json=[{"id": MEAL_ID}])
+
+    with client_for(internet) as client:
+        assert (
+            client.post("/api/recognitions", content=JPEG, headers=BEARER).status_code
+            == photo_status
+        )
+        assert client.post("/api/meals/recognition", headers=BEARER).json() == settled
+    assert asked == []
+    assert got_recorded == recorded
 
 
 REDIRECT = "https://assistant.example/callback"
@@ -1176,6 +1230,8 @@ def test_a_user_gets_a_number_of_recognitions_a_day(client_for, monkeypatch):
             return account(user)
         if request.url.path.startswith("/storage/"):
             return httpx.Response(200, content=JPEG)
+        if request.url.path.endswith("/photo_recognition"):
+            return httpx.Response(200, json=[])
         return httpx.Response(200, json=[{"id": MEAL_ID}])
 
     with client_for(internet) as client:
@@ -1217,6 +1273,8 @@ def test_waiting_meals_are_recognised_a_few_at_a_time(client_for, monkeypatch):
             photos_held += 1
             most_held = max(most_held, photos_held)
             return httpx.Response(200, content=JPEG)
+        if request.url.path.endswith("/photo_recognition"):
+            return httpx.Response(200, json=[])
         return httpx.Response(200, json=[{"id": meal} for meal in meals])
 
     with client_for(internet) as client:
@@ -1258,6 +1316,8 @@ def test_a_refused_or_failed_recognition_frees_its_place(client_for, monkeypatch
     def internet(request: httpx.Request) -> httpx.Response:
         if request.url.host == "router.eu.requesty.ai":
             return next(replies)
+        if request.url.path.endswith("/photo_recognition"):
+            return httpx.Response(200, json=[])
         user = request.headers["authorization"].removeprefix("Bearer ")
         return account(user)
 
@@ -1346,6 +1406,8 @@ def test_only_the_image_of_a_photo_is_sent_stored_shown_and_exported(
             return httpx.Response(200, content=photo)
         if path.endswith("log_of_days"):
             return httpx.Response(200, json=LOG)
+        if path.endswith("/photo_recognition"):
+            return httpx.Response(200, json=[])
         return httpx.Response(200, json=[{"id": MEAL_ID}])
 
     with client_for(internet) as client:
@@ -1391,6 +1453,8 @@ def test_a_stored_non_jpeg_is_not_sent_or_shown_but_is_exported_as_stored(client
         if path.endswith("record_recognition"):
             recorded.append(json.loads(request.content))
             return httpx.Response(201)
+        if path.endswith("/photo_recognition"):
+            return httpx.Response(200, json=[])
         return httpx.Response(200, json=[{"id": MEAL_ID}])
 
     with client_for(internet) as client:

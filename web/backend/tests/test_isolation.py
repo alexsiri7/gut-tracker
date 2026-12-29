@@ -1474,6 +1474,9 @@ def someone_with_all_kinds_of_data(supabase: httpx.Client, app: TestClient) -> t
     supabase.post(
         "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
     ).raise_for_status()
+    app.put(
+        "/api/photo-recognition", json={"enabled": False}, headers=person.headers
+    ).raise_for_status()
     record_sleep(supabase, person, sleep(*NIGHT))
     [meal] = stored(person)["meals"]
     for name in (f"{meal['id']}.jpg", NEVER_SAVED_PHOTO):
@@ -1498,10 +1501,15 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
     export = app.get("/api/export/everything", headers=owner.headers).raise_for_status()
     archive = ZipFile(io.BytesIO(export.content))
     data = json.loads(archive.read("data.json"))
-    [google], [assistant] = rows.pop("google_health"), rows.pop("assistants")
+    [google], [assistant], [recognition] = (
+        rows.pop("google_health"),
+        rows.pop("assistants"),
+        rows.pop("photo_recognition"),
+    )
     assert data.pop("google_health") == {key: google[key] for key in ("refused", "imported_at")}
     names = ("name", "approved_at", "connected")
     assert data.pop("assistants") == [{key: assistant[key] for key in names}]
+    assert data.pop("photo_recognition") == {"enabled": recognition["enabled"]}
     assert data == rows
     photos = {name: archive.read(name) for name in archive.namelist() if name != "data.json"}
     meal_photo = f"photos/{rows['meals'][0]['id']}.jpg"
@@ -1551,3 +1559,38 @@ def test_only_a_confirmed_address_lets_a_user_and_their_assistant_in(supabase, a
     assert call_tool(app, token, "read_suspects").status_code == 401
     direct = supabase.post("/rest/v1/rpc/read_suspects", json={"token": token})
     assert direct.status_code == 401
+
+
+def test_stranger_cannot_read_or_change_photo_recognition(supabase, app, stranger):
+    owner = sign_up(supabase)
+    assert app.get("/api/photo-recognition", headers=owner.headers).json() == {"enabled": True}
+    for enabled in (False, True, False):
+        app.put(
+            "/api/photo-recognition", json={"enabled": enabled}, headers=owner.headers
+        ).raise_for_status()
+        assert app.get("/api/photo-recognition", headers=owner.headers).json() == {
+            "enabled": enabled
+        }
+
+    table = "/rest/v1/photo_recognition"
+    read = supabase.get(table, headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    planted = supabase.post(
+        table,
+        json={"user_id": owner.id, "enabled": True},
+        headers={**stranger, "Prefer": "resolution=merge-duplicates"},
+    )
+    assert planted.is_client_error
+    supabase.patch(
+        table, params={"user_id": f"eq.{owner.id}"}, json={"enabled": True}, headers=stranger
+    )
+    supabase.delete(table, params={"user_id": f"eq.{owner.id}"}, headers=stranger)
+    if not stranger:
+        assert app.get("/api/photo-recognition", headers=stranger).status_code == 401
+        assert (
+            app.put("/api/photo-recognition", json={"enabled": True}, headers=stranger).status_code
+            == 401
+        )
+    else:
+        app.put("/api/photo-recognition", json={"enabled": True}, headers=stranger)
+    assert app.get("/api/photo-recognition", headers=owner.headers).json() == {"enabled": False}

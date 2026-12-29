@@ -110,6 +110,10 @@ class Phone:
         return self.page.get_by_text("Nothing logged yet.")
 
     @property
+    def recognition_notice(self) -> Locator:
+        return self.page.locator("p", has_text="outside AI service")
+
+    @property
     def entries(self) -> Locator:
         return self.page.get_by_role("article")
 
@@ -344,6 +348,16 @@ class Phone:
         self.open_today()
         tap(self.page.get_by_role("link", name="Settings"))
         expect(self.page.get_by_role("heading", name="Settings")).to_be_visible()
+
+    def turn_off_recognition(self) -> None:
+        self.open_settings()
+        tap(self.page.get_by_role("button", name="Turn off photo recognition"))
+        expect(self.page.get_by_role("button", name="Turn on photo recognition")).to_be_visible()
+
+    def turn_on_recognition(self) -> None:
+        self.open_settings()
+        tap(self.page.get_by_role("button", name="Turn on photo recognition"))
+        expect(self.page.get_by_role("button", name="Turn off photo recognition")).to_be_visible()
 
     def ask_google_for_sleep(self) -> None:
         """Go as far as Google's consent screen."""

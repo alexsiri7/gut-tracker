@@ -30,7 +30,7 @@ from auth import CurrentUser, User, current_user
 from database import Database, DatabaseUnavailable, Db, SessionRefused
 from google_health import ConsentRefused, Google, GoogleHealth, GoogleUnavailable
 from jpeg import NotJpeg, only_image
-from late_recognition import LATE_SECONDS, MOST_LATE_MEALS, Late
+from late_recognition import LATE_SECONDS, MOST_LATE_MEALS, Late, recognition_is_on
 from limits import Checks, TooManyRefusals
 from log_model import as_log
 from photos import MealPhotos, PhotoMissing, StorageUnavailable, photo_name
@@ -215,11 +215,34 @@ async def jpeg_body(request: Request) -> bytes:
 JpegBody = Annotated[bytes, Depends(jpeg_body)]
 
 
+class RecognitionChoice(BaseModel):
+    enabled: bool
+
+
+@signed_in.get("/photo-recognition")
+async def photo_recognition_state(db: Db) -> RecognitionChoice:
+    return RecognitionChoice(enabled=await recognition_is_on(db))
+
+
+@signed_in.put("/photo-recognition", status_code=204)
+async def set_photo_recognition(choice: RecognitionChoice, db: Db) -> None:
+    await db.ask(
+        "POST",
+        "photo_recognition",
+        headers={"Prefer": "resolution=merge-duplicates"},
+        json=choice.model_dump(),
+    )
+
+
 @signed_in.post("/recognitions", max_body_size=MOST_PHOTO_BYTES)
-async def recognise_photo(jpeg: JpegBody, user: CurrentUser, recognition: PhotoRecognition) -> Dish:
+async def recognise_photo(
+    jpeg: JpegBody, user: CurrentUser, db: Db, recognition: PhotoRecognition
+) -> Dish:
     """What a photo shows, for a meal that is not saved yet. Nothing is stored."""
     try:
         async with recognition.turn(user.id):
+            if not await recognition_is_on(db):
+                raise HTTPException(409)
             return await recognition.recognise(jpeg)
     except Unavailable as error:
         logger.warning("A photo could not be recognised: %r", error)
@@ -440,10 +463,12 @@ async def export_everything(db: Db, photos: MealPhotos) -> Response:
         "assistants",
         params={"select": "name,approved_at,connected", "order": "approved_at,id"},
     )
+    recognition = await db.ask("GET", "photo_recognition", params={"select": "enabled"})
     data = {
         **await log_of_days(db, "-infinity", "infinity"),
         "google_health": next(iter(google.json()), None),
         "assistants": approved.json(),
+        "photo_recognition": next(iter(recognition.json()), None),
     }
     return StreamingResponse(
         full_export.as_zip(data, await photos.names(), photos.read_for_export),

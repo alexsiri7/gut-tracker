@@ -4,15 +4,15 @@ import type { Send } from './App'
 import { clockText, dayText, localDay } from './days'
 import { getList } from './getList'
 import { gutCheckLines, type SavedGutCheck } from './GutCheck'
+import { MealPhoto } from './Meal'
 import {
   accepted,
   isUnchecked,
   type Meal,
-  MealPhoto,
   mealRequest,
   RECOGNITION_TIMEOUT,
   type SavedElsewhere,
-} from './Meal'
+} from './mealModel'
 import { Sleep } from './Sleep'
 import { useLoadWhenShown } from './useLoadWhenShown'
 import { GpSuggestion } from './WeeklyCheckIn'

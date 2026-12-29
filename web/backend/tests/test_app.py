@@ -385,6 +385,26 @@ def test_an_assistant_is_refused_once_its_owner_is_no_longer_allowed(client_for)
     assert f'resource_metadata="{metadata}"' in response.headers["www-authenticate"]
 
 
+def test_a_release_gives_assistants_its_own_address_whatever_the_request_says(
+    client_for, monkeypatch, tmp_path
+):
+    (tmp_path / "APP_URL").write_text("https://app.test/\n")
+    monkeypatch.setattr("main.HERE", tmp_path)
+    resource_metadata = "/.well-known/oauth-protected-resource/mcp"
+    with client_for(supabase_down) as client:
+        client.headers["Host"] = "evil.example"
+        resource = client.get(resource_metadata)
+        authorization = client.get("/.well-known/oauth-authorization-server")
+        refusal = client.post("/mcp")
+    assert resource.json()["resource"] == "https://app.test/mcp"
+    assert resource.json()["authorization_servers"] == ["https://app.test"]
+    assert authorization.json()["issuer"] == "https://app.test"
+    assert f'"https://app.test{resource_metadata}"' in refusal.headers["www-authenticate"]
+    for answer in (resource, authorization, refusal):
+        assert "evil.example" not in answer.text
+        assert answer.headers["cache-control"] == "no-store"
+
+
 def test_an_outage_does_not_make_assistants_ask_for_approval_again(client_for):
     with client_for(supabase_down) as client:
         assert ask_mcp(client).status_code == 503

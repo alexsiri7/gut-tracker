@@ -188,11 +188,13 @@ One-time setup:
 4. In the Doppler project `shared`, create one branch config for staging and one for production,
    separate from `stg_gut_tracker`, which holds the Android key. Each holds `RAILWAY_TOKEN` (a project token for that environment),
    `SUPABASE_DB_URL` (session pooler, port 5432), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
-   `ALLOWED_EMAILS` and `APP_URL`. Copy `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
-   `ALLOWED_EMAILS` to the Railway environment. Store a service token for each config as the GitHub
-   secrets `DOPPLER_TOKEN_WEB_STG` and `DOPPLER_TOKEN_WEB_PRD`. For photo recognition, add a
-   [Requesty](https://www.requesty.ai/) key as `REQUESTY_API_KEY` to both configs and copy it to the
-   Railway environment too. Without it, meals are filled in by hand.
+   `ALLOWED_EMAILS` and `APP_URL` (the address users open; the release builds it into the app as
+   the address it gives assistants, so it need not be copied to Railway). Copy `SUPABASE_URL`,
+   `SUPABASE_PUBLISHABLE_KEY` and `ALLOWED_EMAILS` to the Railway environment. Store a service
+   token for each config as the GitHub secrets `DOPPLER_TOKEN_WEB_STG` and `DOPPLER_TOKEN_WEB_PRD`.
+   For photo recognition, add a [Requesty](https://www.requesty.ai/) key as `REQUESTY_API_KEY` to
+   both configs and copy it to the Railway environment too. Without it, meals are filled in by
+   hand.
 5. Run the workflow by hand and confirm that both smoke tests pass.
 6. Install the app from Chrome on the phone, sign in, see both tabs, and sign out.
 7. For sleep, do this once for staging and once for production:

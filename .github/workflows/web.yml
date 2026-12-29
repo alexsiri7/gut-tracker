@@ -68,7 +68,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build -f web/Dockerfile -t gut-tracker .
+      - run: |
+          echo https://app.test > web/backend/APP_URL
+          docker build -f web/Dockerfile -t gut-tracker .
       - name: Start it and ask for a page
         run: |
           docker run -d --name app -p 8000:8000 \
@@ -79,6 +81,8 @@ jobs:
           grep -q '<div id="root">' <<<"$(curl -fsS http://127.0.0.1:8000/suspects)"
           diff web/frontend/public/.well-known/assetlinks.json \
             <(curl -fsS http://127.0.0.1:8000/.well-known/assetlinks.json)
+          curl -fsS -H 'Host: other.test' http://127.0.0.1:8000/.well-known/oauth-authorization-server |
+            jq -e '.issuer == "https://app.test"' >/dev/null
 
   isolation:
     name: Owner-only access

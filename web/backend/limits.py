@@ -25,7 +25,7 @@ class Allowance:
         self.left -= 1
 
     def give_back(self) -> None:
-        self.left = min(MOST_REFUSALS, self.left + 1)
+        self.left += 1
 
 
 @dataclass

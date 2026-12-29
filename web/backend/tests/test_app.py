@@ -1,11 +1,14 @@
+import asyncio
 import json
 from base64 import urlsafe_b64encode
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from main import create_app
@@ -16,7 +19,7 @@ EXAMPLE_CONFIG = Path(__file__).parents[2] / "frontend/src/config.example.json"
 
 
 @pytest.fixture
-def client_for(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def app_for(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("SUPABASE_URL", "https://supabase.test")
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "publishable")
     monkeypatch.setenv("ALLOWED_EMAILS", "a@example.com @family.example")
@@ -26,9 +29,17 @@ def client_for(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     (static / "assets" / "app.js").write_text("script")
     (tmp_path / "main.py").write_text("source")
 
+    def make(supabase: Callable[[httpx.Request], Any]) -> FastAPI:
+        return create_app(static, httpx.MockTransport(supabase))
+
+    return make
+
+
+@pytest.fixture
+def client_for(app_for):
     @contextmanager
     def make(supabase: Callable[[httpx.Request], httpx.Response]) -> Iterator[TestClient]:
-        with TestClient(create_app(static, httpx.MockTransport(supabase))) as client:
+        with TestClient(app_for(supabase)) as client:
             yield client
 
     return make
@@ -651,7 +662,7 @@ def session_of(user: str, part: str = "") -> dict[str, str]:
     return {"Authorization": f"Bearer header.{claims}.{part}"}
 
 
-def exchange(client: TestClient, code: str) -> httpx.Response:
+def exchange(client: TestClient | httpx.AsyncClient, code: str) -> Any:
     return client.post("/oauth/token", data={"grant_type": "authorization_code", "code": code})
 
 
@@ -678,7 +689,7 @@ def refusing(client_for, monkeypatch):
         yield client, asked, clock
 
 
-def as_assistant(client: TestClient, token: str) -> httpx.Response:
+def as_assistant(client: TestClient | httpx.AsyncClient, token: str) -> Any:
     return client.post("/mcp", json=TOOLS, headers={**ACCEPT, "Authorization": f"Bearer {token}"})
 
 
@@ -704,6 +715,90 @@ def test_a_flood_of_made_up_credentials_stops_reaching_supabase(refusing, way):
     clock[0] += 1
     assert attempt(client, 0).status_code == refusal
     assert attempt(client, 0).status_code == 429
+
+
+@pytest.mark.parametrize(
+    ("attempt", "supabase", "status"),
+    [
+        (lambda c: c.get("/api/me", headers=session_of("outsider")), supabase_down, 503),
+        (
+            lambda c: c.get("/api/me", headers=session_of("outsider")),
+            lambda _: httpx.Response(500),
+            503,
+        ),
+        (
+            lambda c: c.get("/api/me", headers=session_of("outsider")),
+            lambda _: httpx.Response(200, json={"id": "outsider", "email": "outsider@example.com"}),
+            403,
+        ),
+        (lambda c: as_assistant(c, "former"), lambda _: owned_by("former@example.com"), 401),
+        (lambda c: as_assistant(c, "former"), supabase_down, 503),
+        (lambda c: exchange(c, "code"), supabase_down, 503),
+    ],
+)
+def test_checks_that_do_not_let_the_caller_in_still_use_up_the_limit(
+    client_for, monkeypatch, attempt, supabase, status
+):
+    monkeypatch.setattr("limits.monotonic", lambda: 1000.0)
+    asked = 0
+
+    def counting(request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        return supabase(request)
+
+    with client_for(counting) as client:
+        answers = [attempt(client).status_code for _ in range(61)]
+    assert answers == [status] * 60 + [429]
+    assert asked == 60
+
+
+@pytest.mark.parametrize("way", WAYS_IN)
+def test_simultaneous_made_up_credentials_stop_reaching_supabase(app_for, monkeypatch, way):
+    monkeypatch.setattr("limits.monotonic", lambda: 1000.0)
+    attempt, refusal = WAYS_IN[way]
+
+    async def run() -> tuple[list[int], int, int]:
+        asked = 0
+        full = asyncio.Event()
+        release = asyncio.Event()
+
+        async def supabase(request: httpx.Request) -> httpx.Response:
+            nonlocal asked
+            asked += 1
+            if asked == 60:
+                full.set()
+            elif asked > 60:
+                release.set()
+            await release.wait()
+            if request.url.path == "/auth/v1/user":
+                return httpx.Response(401)
+            if request.url.path.endswith("/connect_assistant"):
+                return httpx.Response(200, text="null")
+            return httpx.Response(200, json=[])
+
+        app = app_for(supabase)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+            ) as client,
+        ):
+            in_flight = [asyncio.create_task(attempt(client, n)) for n in range(60)]
+            waiter = asyncio.create_task(full.wait())
+            await asyncio.wait([waiter, *in_flight], return_when=asyncio.FIRST_COMPLETED)
+            waiter.cancel()
+            with suppress(asyncio.CancelledError):
+                await waiter
+            extra = await attempt(client, 60)
+            release.set()
+            answers = [response.status_code for response in await asyncio.gather(*in_flight)]
+            return answers, extra.status_code, asked
+
+    answers, extra, asked = asyncio.run(run())
+    assert answers == [refusal] * 60
+    assert extra == 429
+    assert asked == 60
 
 
 def test_a_flood_does_not_lock_out_who_was_let_in_before(refusing):

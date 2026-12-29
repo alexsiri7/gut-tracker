@@ -227,11 +227,13 @@ One-time setup:
 
 `.github/workflows/vulnerabilities.yml` looks every day for published vulnerabilities in the locked
 Python and npm packages, the libraries in the Android app, the released image and the GitHub Actions.
-It fails when one has a fix; in the image, only when it is high or critical. The log of the failed
-step names the package or action and the advisory. Update it, then run the workflow by hand to see
-that nothing is left.
+Package scans fail when a vulnerability has a fix (in the image, only when it is high or critical);
+the actions scan fails on any known advisory, with or without a fix. The log of the failed step
+names the package or action (with its ref or pin) and the advisory. Update it — or replace or
+remove an unfixed action — then run the workflow by hand to see that nothing is left.
 
-- Vulnerabilities without a fix are only listed in the log, and for the image not at all.
+- For locked packages, vulnerabilities without a fix are only listed in the log; for the image, they
+  are not listed at all.
 - It does not cover what only builds or tests the project and is in no Python or npm lockfile, such
   as Gradle plugins, the Node image and the Supabase CLI.
 - No release waits for it.

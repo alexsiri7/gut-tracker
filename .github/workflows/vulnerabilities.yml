@@ -1,8 +1,8 @@
 name: Vulnerabilities
 
-# Looks every day for published vulnerabilities in what the project depends on. A red run
-# means that a fix is available. No other workflow waits for this one, so an advisory never
-# holds up a release.
+# Looks every day for published vulnerabilities in what the project depends on. Package and
+# image scans fail only when a fix is available; the actions scan fails on any known
+# advisory. No other workflow waits for this one, so an advisory never holds up a release.
 on:
   schedule:
     - cron: "23 6 * * *"
@@ -25,6 +25,7 @@ jobs:
       # To update a scanner, change both its values: GitHub lists the archive's SHA-256 on the
       # release page.
       - name: Fetch the scanners
+        id: scanners
         env:
           TRIVY: 0.77.0
           TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
@@ -54,23 +55,30 @@ jobs:
           # Gradle succeeds without writing it when a dependency cannot be resolved.
           test -s app/gradle.lockfile
       - name: Scan the locked dependencies
+        if: ${{ !cancelled() && steps.scanners.outcome == 'success' }}
         run: |
           # Vulnerabilities without a fix are only listed.
           trivy fs --scanners vuln --include-dev-deps .
           trivy fs --quiet --scanners vuln --include-dev-deps --ignore-unfixed --exit-code 1 .
       # Lower severities in the base image are left to its next update.
       - name: Scan the released image
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.scanners.outcome == 'success' }}
         run: |
           docker build -f web/Dockerfile -t gut-tracker .
           trivy image --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 gut-tracker
       # Without a token zizmor skips this check and passes.
       - name: Scan the workflows' actions
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.scanners.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           zizmor --no-exit-codes --format json .github/workflows > "$RUNNER_TEMP/zizmor.json"
-          jq -r '.[] | select(.ident == "known-vulnerable-actions") | .locations[].symbolic |
-            "\(.key.Local.verbatim_path): \(.annotation)"' "$RUNNER_TEMP/zizmor.json"
+          jq -r '
+            .[] | select(.ident == "known-vulnerable-actions") |
+            ((.fixes // []) | map(.title) | if length > 0 then " (" + join(", ") + ")" else "" end) as $fix |
+            .locations[] |
+            "\(.symbolic.key.Local.verbatim_path):\(.concrete.location.start_point.row + 1): \(.symbolic.annotation) — \(.concrete.feature)" +
+            (if ((.concrete.comments // []) | length) > 0 then " " + (.concrete.comments | join(" ")) else "" end) +
+            $fix
+          ' "$RUNNER_TEMP/zizmor.json"
           jq -e 'all(.[]; .ident != "known-vulnerable-actions")' "$RUNNER_TEMP/zizmor.json"

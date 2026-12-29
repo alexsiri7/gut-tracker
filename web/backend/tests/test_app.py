@@ -48,6 +48,12 @@ def client_for(app_for):
     return make
 
 
+def account(id: str = "1", email: str = "a@example.com", **details: Any) -> httpx.Response:
+    """What Supabase answers about the session of a user who confirmed their address."""
+    confirmed = {"email_confirmed_at": "2026-01-01T00:00:00Z"}
+    return httpx.Response(200, json={"id": id, "email": email, **confirmed, **details})
+
+
 def supabase_down(request: httpx.Request) -> httpx.Response:
     raise httpx.ConnectError("down", request=request)
 
@@ -62,7 +68,7 @@ def test_me_returns_the_user_supabase_names(client_for):
         assert request.url == "https://supabase.test/auth/v1/user"
         assert request.headers["apikey"] == "publishable"
         assert request.headers["authorization"] == "Bearer token"
-        return httpx.Response(200, json={"id": "1", "email": "a@example.com", "role": "x"})
+        return account(role="x")
 
     with client_for(supabase) as client:
         assert client.get("/api/me", headers=BEARER).json() == {"id": "1", "email": "a@example.com"}
@@ -79,8 +85,22 @@ def test_me_returns_the_user_supabase_names(client_for):
     ],
 )
 def test_only_allowed_accounts_are_let_in(client_for, email, status):
-    with client_for(lambda _: httpx.Response(200, json={"id": "1", "email": email})) as client:
+    with client_for(lambda _: account(email=email)) as client:
         assert client.get("/api/me", headers=BEARER).status_code == status
+
+
+@pytest.mark.parametrize(
+    "user",
+    [
+        {"id": "1", "email": "a@example.com"},
+        {"id": "1", "email": "a@example.com", "email_confirmed_at": None},
+        {"id": "1", "email": "", "phone_confirmed_at": "2026-01-01T00:00:00Z"},
+        {"id": "1", "is_anonymous": True},
+    ],
+)
+def test_an_account_without_a_confirmed_address_is_refused(client_for, user):
+    with client_for(lambda _: httpx.Response(200, json=user)) as client:
+        assert client.get("/api/me", headers=BEARER).status_code == 403
 
 
 def test_does_not_start_without_allowed_accounts(client_for, monkeypatch):
@@ -109,7 +129,7 @@ def test_unreachable_supabase_is_an_outage(client_for):
 def test_a_drink_supabase_does_not_store_is_not_reported_as_saved(client_for, supabase_status):
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         return httpx.Response(supabase_status)
 
     drink = {"kind": "coffee", "had_at": "2026-01-01T08:10:00Z", "utc_offset_minutes": 0}
@@ -135,7 +155,7 @@ def test_suspects_with_enough_days_come_first_by_how_much_worse_their_days_were(
 
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         return httpx.Response(200, json=[rice, onion, salt])
 
     with client_for(supabase) as client:
@@ -166,7 +186,7 @@ CHECK_IN = {
 )
 def test_a_mistyped_check_in_is_refused(client_for, change, status):
     def supabase(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return account()
 
     with client_for(supabase) as client:
         response = client.put("/api/weekly-measures", json={**CHECK_IN, **change}, headers=BEARER)
@@ -188,7 +208,7 @@ def test_a_mistyped_check_in_is_refused(client_for, change, status):
 def test_a_photo_counts_as_stored_only_if_storage_has_it(client_for, answer, status):
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         return answer
 
     address = "/api/meals/7c4c9d3e-0b51-4a4e-9a3f-5a5f0a7e3c11/photo"
@@ -203,7 +223,7 @@ def test_a_code_google_refuses_is_not_reported_as_connected(client_for, monkeypa
 
     def internet(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         if request.url.host == "oauth2.googleapis.com":
             return httpx.Response(400, json={"error": "invalid_grant"})
         stored.append(request.url)
@@ -235,7 +255,7 @@ def test_the_first_import_records_a_refusal_but_not_an_outage(
             return httpx.Response(200, json="2026-01-01")
         if request.url.path == "/rest/v1/rpc/record_sleep":
             calls.append(json.loads(request.content))
-        return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return account()
 
     consent = {"code": "code", "redirect_uri": "https://app.test/settings"}
     with client_for(internet) as client:
@@ -281,7 +301,7 @@ def recognising(client_for, monkeypatch):
             if request.url.host == "router.eu.requesty.ai":
                 return answer
             if request.url.path == "/auth/v1/user":
-                return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+                return account()
             if request.url.path.startswith("/storage/"):
                 return photo or httpx.Response(200, content=JPEG)
             if request.method == "GET":
@@ -389,7 +409,7 @@ def test_an_assistant_gets_its_code_only_at_a_safe_address(client_for, redirect,
     # The client id is not signed, so the assistant can also make one up without registering.
     client_id = urlsafe_b64encode(json.dumps({"redirect_uris": [redirect]}).encode()).decode()
     asked = {"client_id": client_id, "redirect_uri": redirect, "code_challenge": "c" * 43}
-    with client_for(lambda _: httpx.Response(200, json={"id": "1", "email": "a@example.com"})) as c:
+    with client_for(lambda _: account()) as c:
         assert c.post("/oauth/register", json={"redirect_uris": [redirect]}).status_code == status
         approved = c.post("/api/assistants", json=asked, headers=BEARER)
         assert approved.status_code == (200 if status == 201 else 422)
@@ -409,7 +429,7 @@ def test_an_assistant_gets_its_code_only_at_a_safe_address(client_for, redirect,
     ],
 )
 def test_the_browser_goes_to_the_host_the_user_is_told(client_for, redirect, host, address):
-    with client_for(lambda _: httpx.Response(200, json={"id": "1", "email": "a@example.com"})) as c:
+    with client_for(lambda _: account()) as c:
         client = c.post("/oauth/register", json={"client_name": "X", "redirect_uris": [redirect]})
         asked = {
             "client_id": client.json()["client_id"],
@@ -477,7 +497,7 @@ def test_an_assistant_is_told_what_the_user_has_not_checked_or_confirmed(client_
 def test_the_export_for_chat_tells_what_is_not_known(client_for):
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         return httpx.Response(200, json=LOG if request.url.path.endswith("log_of_days") else [])
 
     def export(first_day: str, last_day: str) -> httpx.Response:
@@ -503,7 +523,7 @@ def test_an_export_without_all_photos_does_not_arrive_as_complete(client_for):
     def supabase(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         if path.endswith("log_of_days"):
             return httpx.Response(200, json=LOG)
         if "/object/list/" in path:
@@ -537,7 +557,7 @@ def test_a_deletion_is_confirmed_only_when_nothing_is_left(
         if request.url.host == "oauth2.googleapis.com":
             return httpx.Response(google)
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         if request.url.path == "/rest/v1/rpc/delete_everything":
             return httpx.Response(200, json=["google-token"])
         if request.method == "DELETE":
@@ -632,7 +652,7 @@ PHOTO = f"/api/meals/{MEAL_ID}/photo"
 def test_a_body_beyond_the_limit_is_refused(client_for, method, path, size, length):
     def supabase(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/auth/v1/user", "the body was passed on"
-        return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return account()
 
     form = {"Content-Type": "application/x-www-form-urlencoded"} if "token" in path else {}
     body = b"x" * size if length is None else iter([b"x" * KB] * (size // KB))
@@ -646,7 +666,7 @@ def test_the_largest_photo_is_stored(client_for):
 
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         assert request.content == photo
         return httpx.Response(200)
 
@@ -682,7 +702,7 @@ def refusing(client_for, monkeypatch):
         if path == "/auth/v1/user":
             if not request.headers["authorization"].endswith("good"):
                 return httpx.Response(401)
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         good = b"good" in request.content
         if path.endswith("/connect_assistant"):
             return httpx.Response(200, text='"token"' if good else "null")
@@ -731,7 +751,7 @@ def test_a_flood_of_made_up_credentials_stops_reaching_supabase(refusing, way):
         ),
         (
             lambda c: c.get("/api/me", headers=session_of("outsider")),
-            lambda _: httpx.Response(200, json={"id": "outsider", "email": "outsider@example.com"}),
+            lambda _: account("outsider", email="outsider@example.com"),
             403,
         ),
         (lambda c: as_assistant(c, "former"), lambda _: owned_by("former@example.com"), 401),
@@ -828,7 +848,7 @@ def test_naming_a_known_user_does_not_get_around_the_limit(refusing):
 def test_only_a_jpeg_is_taken_as_a_photo(client_for, method, path, body):
     def supabase(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/auth/v1/user", "the body was passed on"
-        return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        return account()
 
     # What the request says of itself does not count.
     headers = {**BEARER, "Content-Type": "image/jpeg"}
@@ -853,7 +873,7 @@ def test_a_user_gets_a_number_of_recognitions_a_day(client_for, monkeypatch):
             return completion(json.dumps(DISH))
         if request.url.path == "/auth/v1/user":
             user = request.headers["authorization"].removeprefix("Bearer ")
-            return httpx.Response(200, json={"id": user, "email": "a@example.com"})
+            return account(user)
         if request.url.path.startswith("/storage/"):
             return httpx.Response(200, content=JPEG)
         return httpx.Response(200, json=[{"id": MEAL_ID}])
@@ -892,7 +912,7 @@ def test_waiting_meals_are_recognised_a_few_at_a_time(client_for, monkeypatch):
             photos_held -= 1
             return completion(json.dumps(DISH))
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         if request.url.path.startswith("/storage/"):
             photos_held += 1
             most_held = max(most_held, photos_held)
@@ -913,7 +933,7 @@ def test_recognition_gives_up_when_too_many_run_at_once(client_for, monkeypatch)
         assert request.url.host != "router.eu.requesty.ai"
         assert not request.url.path.startswith("/storage/")
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         return httpx.Response(200, json=[{"id": MEAL_ID}])
 
     with client_for(internet) as client:
@@ -939,7 +959,7 @@ def test_a_refused_or_failed_recognition_frees_its_place(client_for, monkeypatch
         if request.url.host == "router.eu.requesty.ai":
             return next(replies)
         user = request.headers["authorization"].removeprefix("Bearer ")
-        return httpx.Response(200, json={"id": user, "email": "a@example.com"})
+        return account(user)
 
     with client_for(internet) as client:
 

@@ -971,6 +971,9 @@ def stored(person: Person) -> dict[str, list[dict[str, Any]]]:
         }
 
 
+NEVER_SAVED_PHOTO = "00000000-0000-4000-8000-000000000001.jpg"
+
+
 def someone_with_all_kinds_of_data(supabase: httpx.Client, app: TestClient) -> tuple[Person, str]:
     """And the token of their assistant."""
     person = sign_up(supabase)
@@ -983,7 +986,7 @@ def someone_with_all_kinds_of_data(supabase: httpx.Client, app: TestClient) -> t
     ).raise_for_status()
     record_sleep(supabase, person, sleep(*NIGHT))
     [meal] = stored(person)["meals"]
-    for name in (f"{meal['id']}.jpg", "never-saved.jpg"):
+    for name in (f"{meal['id']}.jpg", NEVER_SAVED_PHOTO):
         upload(supabase, f"{person.id}/{name}", person.headers).raise_for_status()
     return person, connect(app, person)
 
@@ -999,6 +1002,7 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
     monkeypatch.setattr("main.PHOTOS_AT_ONCE", 1)
     owner, token = someone_with_all_kinds_of_data(supabase, app)
     other, others_token = someone_with_all_kinds_of_data(supabase, app)
+    upload(supabase, f"{owner.id}/0-not-a-photo.jpg", owner.headers).raise_for_status()
     rows, others_rows = stored(owner), stored(other)
     assert [table for table, found in rows.items() if not found] == [], "fill in the new table"
 
@@ -1012,7 +1016,7 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
     assert data == rows
     photos = {name: archive.read(name) for name in archive.namelist() if name != "data.json"}
     meal_photo = f"photos/{rows['meals'][0]['id']}.jpg"
-    assert photos == {meal_photo: IMAGE, "photos/never-saved.jpg": IMAGE}
+    assert photos == {meal_photo: IMAGE, f"photos/{NEVER_SAVED_PHOTO}": IMAGE}
 
     app.delete("/api/everything", headers=owner.headers).raise_for_status()
     assert [table for table, found in stored(owner).items() if found] == []

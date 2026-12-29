@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 from base64 import urlsafe_b64encode
 from collections.abc import Callable, Iterator
@@ -7,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -539,6 +541,8 @@ def test_the_export_for_chat_tells_what_is_not_known(client_for):
 
 
 def test_an_export_without_all_photos_does_not_arrive_as_complete(client_for):
+    photo = f"{MEAL_ID}.jpg"
+
     def supabase(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/auth/v1/user":
@@ -547,12 +551,85 @@ def test_an_export_without_all_photos_does_not_arrive_as_complete(client_for):
             return httpx.Response(200, json=LOG)
         if "/object/list/" in path:
             first_page = json.loads(request.content)["offset"] == 0
-            return httpx.Response(200, json=[{"name": "meal.jpg"}] if first_page else [])
-        return httpx.Response(500) if path.endswith("meal.jpg") else httpx.Response(200, json=[])
+            return httpx.Response(200, json=[{"id": "1", "name": photo}] if first_page else [])
+        return httpx.Response(500) if path.endswith(photo) else httpx.Response(200, json=[])
 
     # The server ends the connection on an error after the answer has started.
     with client_for(supabase) as client, pytest.raises(RuntimeError, match="already started"):
         client.get("/api/export/everything", headers=BEARER)
+
+
+def test_an_export_keeps_only_app_written_photos_across_pages(client_for, monkeypatch):
+    monkeypatch.setattr("main.PHOTOS_AT_ONCE", 2)
+    first_photo = f"{MEAL_ID}.jpg"
+    second_photo = "11111111-1111-4111-8111-111111111111.jpg"
+    folder_like = "22222222-2222-4222-8222-222222222222.jpg"
+    pages = {
+        0: [{"id": "0", "name": "../data.json"}, {"id": "1", "name": first_photo}],
+        2: [{"id": None, "name": folder_like}, {"id": "2", "name": "sub/meal.jpg"}],
+        4: [{"id": "3", "name": "meal.jpg"}, {"id": "4", "name": second_photo}],
+    }
+    offsets, fetched = [], []
+
+    def supabase(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/auth/v1/user":
+            return account()
+        if path.endswith("log_of_days"):
+            return httpx.Response(200, json=LOG)
+        if "/object/list/" in path:
+            offset = json.loads(request.content)["offset"]
+            offsets.append(offset)
+            return httpx.Response(200, json=pages.get(offset, []))
+        if "/storage/v1/object/" in path:
+            fetched.append(path)
+            return httpx.Response(200, content=JPEG + path.encode())
+        return httpx.Response(200, json=[])
+
+    with client_for(supabase) as client:
+        response = client.get("/api/export/everything", headers=BEARER)
+    assert response.status_code == 200
+    assert offsets == [0, 2, 4, 6]
+    assert fetched == [
+        f"/storage/v1/object/gut-tracker-photos/1/{first_photo}",
+        f"/storage/v1/object/gut-tracker-photos/1/{second_photo}",
+    ]
+    archive = ZipFile(io.BytesIO(response.content))
+    assert archive.namelist() == ["data.json", f"photos/{first_photo}", f"photos/{second_photo}"]
+    assert archive.read(f"photos/{first_photo}") == JPEG + fetched[0].encode()
+    assert archive.read(f"photos/{second_photo}") == JPEG + fetched[1].encode()
+
+
+def test_deleting_everything_removes_files_with_any_name(client_for):
+    files = [
+        {"id": "0", "name": "../data.json"},
+        {"id": "1", "name": "meal.jpg"},
+        {"id": "2", "name": f"{MEAL_ID}.jpg"},
+    ]
+    deleted_prefixes = []
+
+    def supabase(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/auth/v1/user":
+            return account()
+        if path == "/rest/v1/rpc/delete_everything":
+            return httpx.Response(200, json=[])
+        if "/object/list/" in path:
+            return httpx.Response(200, json=files)
+        if request.method == "DELETE":
+            deleted_prefixes.extend(json.loads(request.content)["prefixes"])
+            deleted = [*files]
+            files.clear()
+            return httpx.Response(200, json=deleted)
+        return httpx.Response(200, json=[])
+
+    with client_for(supabase) as client:
+        assert client.delete("/api/everything", headers=BEARER).status_code == 204
+    assert deleted_prefixes == [
+        "1/../data.json",
+        "1/meal.jpg",
+        f"1/{MEAL_ID}.jpg",
+    ]
 
 
 @pytest.mark.parametrize(

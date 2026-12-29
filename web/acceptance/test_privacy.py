@@ -172,11 +172,16 @@ def requests_for_health_data(phone: Phone) -> list[Request]:
     phone.page.remove_listener("response", responses.append)
 
     # Asked again, since the browser drops the content of an answer that the app did not read.
-    asked = [r.request for r in responses if r.url.startswith("http")]
-    answers = [
-        (request, send_again(request, phone.page.context.request, phone.access_token))
-        for request in asked
+    asked = [
+        r.request
+        for r in responses
+        if r.url.startswith("http") and r.ok and "/assets/" not in r.url
     ]
+    answers = []
+    for request in asked:
+        answer = send_again(request, phone.page.context.request, phone.access_token)
+        assert answer.ok, f"sending {request.url} again gives {answer}"
+        answers.append((request, answer))
     found = [(request, answer) for request, answer in answers if has_health_data(answer)]
     kinds = {is_image(answer) for _, answer in found}
     assert kinds == {True, False}, "expected the photo and the entry among the responses"

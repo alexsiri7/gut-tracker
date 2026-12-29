@@ -1,4 +1,4 @@
-"""What every answer tells the browser, so that a new route cannot forget it."""
+"""What the app's answers tell the browser (excluding framework 413/500), so routes cannot forget."""
 
 import httpx
 from starlette.datastructures import MutableHeaders

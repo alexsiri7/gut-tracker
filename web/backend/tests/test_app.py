@@ -597,3 +597,50 @@ def test_missing_files_are_not_the_app(client_for, path):
 def test_files_outside_the_build_are_not_served(client_for):
     with client_for(supabase_down) as client:
         assert client.get("/..%2fmain.py").text == "the app"
+
+
+KB = 1024
+PHOTO = f"/api/meals/{MEAL_ID}/photo"
+
+
+# Without a declared length, or with one that is no number, only counting what arrives stops it.
+@pytest.mark.parametrize("length", [{}, {"Content-Length": "abc"}, None])
+@pytest.mark.parametrize(
+    ("method", "path", "size"),
+    [
+        ("POST", "/oauth/register", 17 * KB),
+        ("POST", "/oauth/token", 257 * KB),
+        ("POST", "/api/drinks", 257 * KB),
+        ("PUT", PHOTO, 11 * KB * KB),
+        ("POST", "/api/recognitions", 11 * KB * KB),
+    ],
+)
+def test_a_body_beyond_the_limit_is_refused(client_for, method, path, size, length):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/auth/v1/user", "the body was passed on"
+        return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+
+    form = {"Content-Type": "application/x-www-form-urlencoded"} if "token" in path else {}
+    body = b"x" * size if length is None else iter([b"x" * KB] * (size // KB))
+    with client_for(supabase) as client:
+        headers = {**BEARER, **form, **(length or {})}
+        assert client.request(method, path, content=body, headers=headers).status_code == 413
+
+
+def test_the_largest_photo_is_stored(client_for):
+    photo = b"x" * (10 * KB * KB)
+
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        assert request.content == photo
+        return httpx.Response(200)
+
+    with client_for(supabase) as client:
+        assert client.put(PHOTO, content=photo, headers=BEARER).status_code == 204
+
+
+def test_the_largest_photo_is_recognised(recognising):
+    photo = b"x" * (10 * KB * KB)
+    with recognising(completion(json.dumps(DISH))) as (client, _):
+        assert client.post("/api/recognitions", content=photo, headers=BEARER).status_code == 200

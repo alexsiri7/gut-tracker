@@ -44,6 +44,10 @@ logger = logging.getLogger(__name__)
 HERE = Path(__file__).parent
 BUCKET = "gut-tracker-photos"
 PHOTOS_AT_ONCE = 1000
+# Bodies are held in memory, and some are read before sign-in is checked, so every route has a
+# limit.
+MOST_BYTES = 256 * 1024
+MOST_PHOTO_BYTES = 10 * 1024 * 1024
 
 # Every route that returns a user's data belongs on this router. The one exception is /mcp, where
 # assistants.McpEndpoint checks the assistant's token and that its owner is an allowed user.
@@ -349,7 +353,7 @@ MOST_LATE_MEALS = 5
 LATE_SECONDS = 50
 
 
-@signed_in.post("/recognitions")
+@signed_in.post("/recognitions", max_body_size=MOST_PHOTO_BYTES)
 async def recognise_photo(request: Request, recognition: PhotoRecognition) -> Dish:
     """What a photo shows, for a meal that is not saved yet. Nothing is stored."""
     try:
@@ -424,7 +428,7 @@ async def save_meal(
         late.start(meal_id)
 
 
-@signed_in.put("/meals/{meal_id}/photo", status_code=204)
+@signed_in.put("/meals/{meal_id}/photo", status_code=204, max_body_size=MOST_PHOTO_BYTES)
 async def add_photo(meal_id: UUID, request: Request, photos: MealPhotos) -> None:
     await photos.add(meal_id, await request.body())
 
@@ -682,7 +686,13 @@ def create_app(
                 task.cancel()
             await asyncio.gather(*unfinished, return_exceptions=True)
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app = FastAPI(
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+        max_body_size=MOST_BYTES,
+    )
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

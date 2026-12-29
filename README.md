@@ -42,9 +42,9 @@ defines them. The hosted Supabase projects are shared with other apps, so:
 - Every table, function and other object goes in the schema `gut_tracker`. What cannot, such as a
   bucket, a storage policy, a scheduled job or a Vault secret, has `gut-tracker` in its name. Never
   change anything outside, `public` included.
-- Accounts are shared too. The backend lets in only the addresses in `ALLOWED_EMAILS`, separated by
-  spaces (`@example.com` stands for a whole domain), and only once Supabase has them as confirmed.
-  Never delete an account to delete its data: that would delete the user's data in the other apps.
+- Accounts are shared too. Postgres lets in only the addresses in `gut_tracker.allowed_emails`,
+  and only once Supabase has them as confirmed. Never delete an account to delete its data: that
+  would delete the user's data in the other apps.
 - `supabase/migrate.sh` applies migrations and keeps its own list of them. Do not use
   `supabase db push` or `supabase config push` on the hosted projects.
 
@@ -53,8 +53,11 @@ defines them. The hosted Supabase projects are shared with other apps, so:
 A visitor who is not signed in, or is signed in as someone else, must get no health data from any
 address. Postgres and storage policies enforce that, not the backend, so:
 
-- Every table needs row-level security, a policy on its owner, and an explicit grant to
-  `authenticated`. New tables are closed to the API until a migration grants them.
+- Every table needs row-level security, a policy on its owner that also asks
+  `(select gut_tracker.caller_is_allowed())`, and an explicit grant to `authenticated`. New tables
+  are closed to the API until a migration grants them. Storage policies on `gut-tracker-photos` must
+  ask `(select gut_tracker.caller_is_allowed())` too, and every function or job that acts without the
+  caller's policies must ask `gut_tracker.is_allowed(<user id>)`.
 - Views run as their creator and skip row-level security unless made with `security_invoker`, and
   functions are callable by any signed-in user, of the other apps too, until revoked from `public`.
 - Photos live in the private `gut-tracker-photos` bucket at `<user id>/<file name>`. The bucket
@@ -88,8 +91,8 @@ address. Postgres and storage policies enforce that, not the backend, so:
   take from the same allowance.
 - Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`. The one
   exception is `/mcp`, which takes no session: `McpEndpoint` in `web/backend/assistants.py` lets in
-  only a token of an assistant that was not revoked and whose owner is in `ALLOWED_EMAILS` with a
-  confirmed address.
+  only a token of an assistant that was not revoked and whose owner is allowed with a confirmed
+  address.
 - `web/backend/response_headers.py` sets the security headers and `Cache-Control: no-store` on
   every answer from the app and its routes (unless the answer already set `Cache-Control`), except
   the framework's fixed-text declared-length 413 and unhandled 500 sent outside added middleware.
@@ -109,15 +112,15 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - Suspects are counted in the view `gut_tracker.suspects`. Whatever reports them reads it with
   `web/backend/suspects.py` and never counts again, so that the counts are the same everywhere.
 - An AI assistant the user approved holds a token that is no Supabase session. It only works as the
-  argument of a few functions, and only while the owner's address is confirmed: `read_log` and
-  `read_suspects`, which act as its owner in a read-only transaction, and `assistant_owner`, which
-  gives the owner's user id and email address. So whoever has the token can get those too.
-  `gut_tracker.assistants` stores its hash. Deleting the row revokes it at once.
+  argument of a few functions, and only while the owner is allowed (with a confirmed address):
+  `read_log` and `read_suspects`, which act as its owner in a read-only transaction, and
+  `assistant_owner`, which gives the owner's user id and email address. So whoever has the token can
+  get those too. `gut_tracker.assistants` stores its hash. Deleting the row revokes it at once.
 - Requests without a session (`anon`) can use the schema, for those functions. So revoke every new
   function from `public`: otherwise anyone can call it.
 - Only Postgres acts for a user who is not there. Besides what it does for assistants, `pg_cron` runs
-  `gut_tracker.refresh_sleep` every hour, which asks Google for the sleep of everyone connected.
-  Failures are warnings in the Postgres log.
+  `gut_tracker.refresh_sleep` every hour, which asks Google for the sleep of everyone connected who
+  is still allowed. Failures are warnings in the Postgres log.
 - `gut_tracker.google_health.refresh_token` is stored encrypted (sealed to its owner with the Vault
   secret `gut-tracker-google-health-token-key`), so a dump or stolen backup of the data does not
   reveal it even with the Google client secret. Someone with full control of the database can still
@@ -130,6 +133,35 @@ address. Postgres and storage policies enforce that, not the backend, so:
   previously connected users must disconnect and reconnect. Until release 2 removes the temporary
   cast, reading the `refresh_token` column through the Data API also shows it opened, for the
   version that ran before; release 2 stops only that column read.
+
+### Who may use the app
+
+`gut_tracker.allowed_emails` holds who can use gut-tracker in an environment, and Postgres
+enforces it on every path. Run these in that environment's Supabase SQL editor:
+
+```sql
+insert into gut_tracker.allowed_emails values ('new@example.com');
+delete from gut_tracker.allowed_emails where entry = 'old@example.com' returning entry;
+select entry from gut_tracker.allowed_emails order by entry;
+```
+
+- An entry is an address in lower case, or `@example.com` for a whole domain (without subdomains).
+  Supabase must also have the user's address as confirmed.
+- Every change takes effect on the next request.
+- Taking someone off keeps their data, but they cannot see, export or delete it until they are put
+  back. An address stays allowed while its domain is listed.
+
+In a brand-new environment, create and fill the table before its first migration runs (the migration
+refuses to run while the list is empty):
+
+```sql
+create schema if not exists gut_tracker;
+create table if not exists gut_tracker.allowed_emails (
+  entry text primary key check (entry = lower(entry) and entry ~ '^[^@[:space:]]*@[^@[:space:]]+$')
+);
+alter table gut_tracker.allowed_emails enable row level security;
+insert into gut_tracker.allowed_emails values ('new@example.com');
+```
 - Releases migrate before they deploy, so a migration must work with the version still running.
 
 ### Run and test locally
@@ -142,7 +174,7 @@ set -a; eval "$(npx supabase@3.8.0 status --env --output-format text)"; set +a
 
 cd web/backend
 uv run ruff check . && uv run ruff format --check . && uv run pytest
-SUPABASE_URL=$API_URL SUPABASE_PUBLISHABLE_KEY=$PUBLISHABLE_KEY ALLOWED_EMAILS=@example.com \
+SUPABASE_URL=$API_URL SUPABASE_PUBLISHABLE_KEY=$PUBLISHABLE_KEY \
   uv run uvicorn main:create_app --factory --reload
 
 cd web/frontend   # in another terminal
@@ -151,9 +183,10 @@ npm run typecheck && npm test -- --run && npm run build
 npm run dev
 ```
 
-Without the stack's variables `test_isolation.py` is skipped locally; in CI it fails instead. Google
-sign-in is not set up on the local stack. The app offers to connect Google Health only when the
-backend has `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET`, and recognises photos only
+Without the stack's variables `test_isolation.py` is skipped locally; in CI it fails instead.
+`supabase/roles.sql` allows `@example.com` in the local stack; a stack started before that change
+must be destroyed (`npx supabase@3.8.0 stack destroy`) and started again. Google sign-in is not set
+up on the local stack. The app offers to connect Google Health only when the backend has `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET`, and recognises photos only
 when it has `REQUESTY_API_KEY`. Assistants connect to the built app, not to Vite's address: build the
 frontend and pass its `dist` to `create_app`, as `web/acceptance/conftest.py` does. Stop the stack with
 `npx supabase@3.8.0 stop`.
@@ -213,16 +246,18 @@ One-time setup:
 4. In the Doppler project `shared`, create one branch config for staging and one for production,
    separate from `stg_gut_tracker`, which holds the Android key. Each holds `RAILWAY_TOKEN` (a project token for that environment),
    `SUPABASE_DB_URL` (session pooler, port 5432), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
-   `ALLOWED_EMAILS` and `APP_URL` (the address users open; the release builds it into the app as
-   the address it gives assistants, so it need not be copied to Railway). Copy `SUPABASE_URL`,
-   `SUPABASE_PUBLISHABLE_KEY` and `ALLOWED_EMAILS` to the Railway environment. Store a service
+   and `APP_URL` (the address users open; the release builds it into the app as
+   the address it gives assistants, so it need not be copied to Railway). Copy `SUPABASE_URL` and
+   `SUPABASE_PUBLISHABLE_KEY` to the Railway environment. Store a service
    token for each config as the GitHub secrets `DOPPLER_TOKEN_WEB_STG` and `DOPPLER_TOKEN_WEB_PRD`.
    For photo recognition, add a [Requesty](https://www.requesty.ai/) key as `REQUESTY_API_KEY` to
    both configs and copy it to the Railway environment too. Without it, meals are filled in by
    hand.
-5. Run the workflow by hand and confirm that both smoke tests pass.
-6. Install the app from Chrome on the phone, sign in, see both tabs, and sign out.
-7. For sleep, do this once for staging and once for production:
+5. In each Supabase project's SQL editor, create and fill `gut_tracker.allowed_emails` (see
+   "Who may use the app" above).
+6. Run the workflow by hand and confirm that both smoke tests pass.
+7. Install the app from Chrome on the phone, sign in, see both tabs, and sign out.
+8. For sleep, do this once for staging and once for production:
    1. Create a Google Cloud project for nothing else, since disconnecting ends all access a user gave
       to the project. Enable the Google Health API. Set the consent screen to External, add only the
       scope `https://www.googleapis.com/auth/googlehealth.sleep.readonly`, and publish it to "In

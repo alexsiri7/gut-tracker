@@ -43,6 +43,10 @@ for file in migrations/*.sql; do
   [[ $file == *_sealed_google_token.sql ]] && break
   cp "$file" "$before_seal/migrations/"
 done
+if refusal=$("$before_seal/migrate.sh" "$url" 2>&1); then fail "It migrated without a list of who may use the app."; fi
+grep -q 'fill gut_tracker.allowed_emails first' <<<"$refusal" || fail "It failed for another reason: $refusal"
+# What the operator does then, for the local stack.
+psql "$url" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -f roles.sql
 "$before_seal/migrate.sh" "$url"
 query "insert into auth.users (id, email) values ('$upgrade_user', 'sealed@example.com')
     on conflict do nothing;

@@ -25,7 +25,6 @@ from pydantic import (
 from starlette.types import Receive, Scope, Send
 
 import assistant_tools
-from auth import is_allowed
 from database import call_without_user
 from limits import Checks
 
@@ -236,7 +235,7 @@ async def has_access(app: FastAPI, token: str) -> bool:
     assistant = sha256(token.encode()).hexdigest()
     allowance = checks.take(assistant)
     owners = await call_without_user(supabase, "assistant_owner", {"token": token})
-    if not any(is_allowed(owner["email"], app.state.allowed_emails) for owner in owners):
+    if not owners:
         return False
     checks.let_in(assistant, allowance)
     return True

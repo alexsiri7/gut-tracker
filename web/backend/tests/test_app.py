@@ -30,15 +30,20 @@ EXAMPLE_CONFIG = Path(__file__).parents[2] / "frontend/src/config.example.json"
 def app_for(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("SUPABASE_URL", "https://supabase.test")
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "publishable")
-    monkeypatch.setenv("ALLOWED_EMAILS", "a@example.com @family.example")
     static = tmp_path / "static"
     (static / "assets").mkdir(parents=True)
     (static / "index.html").write_text("the app")
     (static / "assets" / "app.js").write_text("script")
     (tmp_path / "main.py").write_text("source")
 
-    def make(supabase: Callable[[httpx.Request], Any]) -> FastAPI:
-        return create_app(static, httpx.MockTransport(supabase))
+    def make(supabase: Callable[[httpx.Request], Any], allowed: bool = True) -> FastAPI:
+        def answer(request: httpx.Request) -> Any:
+            if request.url.path == "/rest/v1/rpc/caller_is_allowed":
+                assert request.headers["authorization"].startswith("Bearer ")
+                return httpx.Response(200, json=allowed)
+            return supabase(request)
+
+        return create_app(static, httpx.MockTransport(answer))
 
     return make
 
@@ -46,8 +51,10 @@ def app_for(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 @pytest.fixture
 def client_for(app_for):
     @contextmanager
-    def make(supabase: Callable[[httpx.Request], httpx.Response]) -> Iterator[TestClient]:
-        with TestClient(app_for(supabase)) as client:
+    def make(
+        supabase: Callable[[httpx.Request], httpx.Response], allowed: bool = True
+    ) -> Iterator[TestClient]:
+        with TestClient(app_for(supabase, allowed)) as client:
             yield client
 
     return make
@@ -79,38 +86,9 @@ def test_me_returns_the_user_supabase_names(client_for):
         assert client.get("/api/me", headers=BEARER).json() == {"id": "1", "email": "a@example.com"}
 
 
-@pytest.mark.parametrize(
-    ("email", "status"),
-    [
-        ("A@Example.com", 200),
-        ("b@family.example", 200),
-        ("b@example.com", 403),
-        ("a@example.com.evil.example", 403),
-        ("b@not-family.example", 403),
-    ],
-)
-def test_only_allowed_accounts_are_let_in(client_for, email, status):
-    with client_for(lambda _: account(email=email)) as client:
-        assert client.get("/api/me", headers=BEARER).status_code == status
-
-
-@pytest.mark.parametrize(
-    "user",
-    [
-        {"id": "1", "email": "a@example.com"},
-        {"id": "1", "email": "a@example.com", "email_confirmed_at": None},
-        {"id": "1", "is_anonymous": True},
-    ],
-)
-def test_an_account_without_a_confirmed_address_is_refused(client_for, user):
-    with client_for(lambda _: httpx.Response(200, json=user)) as client:
+def test_only_allowed_accounts_are_let_in(client_for):
+    with client_for(lambda _: account(), allowed=False) as client:
         assert client.get("/api/me", headers=BEARER).status_code == 403
-
-
-def test_does_not_start_without_allowed_accounts(client_for, monkeypatch):
-    monkeypatch.setenv("ALLOWED_EMAILS", " ")
-    with pytest.raises(ValueError, match="ALLOWED_EMAILS"), client_for(supabase_down):
-        pass
 
 
 def test_no_token_is_refused(client_for):
@@ -451,7 +429,7 @@ def owned_by(email: str) -> httpx.Response:
 def test_an_assistant_is_refused_once_its_owner_is_no_longer_allowed(client_for):
     with client_for(lambda _: owned_by("a@example.com")) as client:
         assert ask_mcp(client).status_code == 200
-    with client_for(lambda _: owned_by("former@example.com")) as client:
+    with client_for(lambda _: httpx.Response(200, json=[])) as client:
         response = ask_mcp(client)
     assert response.status_code == 401
     # Where an assistant finds out how to ask for access.
@@ -1018,10 +996,10 @@ def test_a_flood_of_made_up_credentials_stops_reaching_supabase(refusing, way):
         ),
         (
             lambda c: c.get("/api/me", headers=session_of("outsider")),
-            lambda _: account("outsider", email="outsider@example.com"),
+            lambda _: account("outsider"),
             403,
         ),
-        (lambda c: as_assistant(c, "former"), lambda _: owned_by("former@example.com"), 401),
+        (lambda c: as_assistant(c, "former"), lambda _: httpx.Response(200, json=[]), 401),
         (lambda c: as_assistant(c, "former"), supabase_down, 503),
         (lambda c: exchange(c, "code"), supabase_down, 503),
     ],
@@ -1037,7 +1015,7 @@ def test_checks_that_do_not_let_the_caller_in_still_use_up_the_limit(
         asked += 1
         return supabase(request)
 
-    with client_for(counting) as client:
+    with client_for(counting, allowed=False) as client:
         answers = [attempt(client).status_code for _ in range(61)]
     assert answers == [status] * 60 + [429]
     assert asked == 60

@@ -12,7 +12,7 @@ declare
   points jsonb := '[]';
   page jsonb;
   body jsonb;
-  codes text;
+  codes jsonb;
 begin
   start := gut_tracker.sleep_import_start(owner);
   if start is null then return; end if;
@@ -39,58 +39,28 @@ begin
       query := query || jsonb_build_object('pageToken', page ->> 'nextPageToken');
     end loop;
     if answer.status in (401, 403) then
+      -- Keep the logged-code filter in sync with _error_codes in web/backend/google_health.py.
       begin
         body := answer.content::jsonb;
+        codes := coalesce(
+          jsonb_path_query_array(body, '$.error.status ? (@ like_regex "^[A-Z][A-Z0-9_]{0,63}$")')
+            || jsonb_path_query_array(
+              body, '$.error.details[*].reason ? (@ like_regex "^[A-Z][A-Z0-9_]{0,63}$")'
+            ),
+          '[]'::jsonb
+        );
       exception when others then
-        body := null;
+        codes := '[]';
       end;
-      codes := null;
-      if jsonb_typeof(body) = 'object' and jsonb_typeof(body -> 'error') = 'object' then
-        with parsed(ord, code) as (
-          select 0, body -> 'error' ->> 'status'
-          where jsonb_typeof(body -> 'error' -> 'status') = 'string'
-          union all
-          select row_number() over (), item ->> 'reason'
-          from jsonb_array_elements(
-            case when jsonb_typeof(body -> 'error' -> 'details') = 'array'
-              then body -> 'error' -> 'details'
-              else '[]'::jsonb
-            end
-          ) as item
-          where jsonb_typeof(item) = 'object'
-            and jsonb_typeof(item -> 'reason') = 'string'
-        ),
-        valid as (
-          select min(ord) as first_ord, code
-          from parsed
-          where code ~ '^[A-Z][A-Z0-9_]{0,63}$'
-          group by code
-        )
-        select string_agg(code, ', ' order by first_ord) into codes from valid;
-      end if;
-      if codes is not null then
-        raise warning 'Google refused access to sleep with % (%)', answer.status, codes;
-      else
-        raise warning 'Google refused access to sleep with %', answer.status;
-      end if;
+      raise warning 'Google refused access to sleep with % %', answer.status, codes;
       points := null;
     elsif answer.status <> 200 then
       raise warning 'Google Health answered %', answer.status;
       return;
     end if;
-  elsif answer.status = 400 then
-    begin
-      body := answer.content::jsonb;
-    exception when others then
-      body := null;
-    end;
-    if jsonb_typeof(body) = 'object' and body ->> 'error' = 'invalid_grant' then
-      raise warning 'Google refused the refresh token (400 invalid_grant)';
-      points := null;
-    else
-      raise warning 'Google answered % to the token request', answer.status;
-      return;
-    end if;
+  elsif answer.status = 400 and answer.content::jsonb ->> 'error' = 'invalid_grant' then
+    raise warning 'Google refused the refresh token (400 invalid_grant)';
+    points := null;
   else
     raise warning 'Google answered % to the token request', answer.status;
     return;

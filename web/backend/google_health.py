@@ -16,6 +16,7 @@ ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 
 def _error_codes(response: httpx.Response) -> list[str]:
+    """Keep in sync with gut_tracker.refresh_sleep_of in supabase/migrations/."""
     try:
         body = response.json()
     except ValueError:

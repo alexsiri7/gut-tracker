@@ -554,7 +554,7 @@ def test_the_refresh_of_all_users_is_closed_to_the_api(role, routine):
 def run_sleep_refresh(
     tmp_path: Path,
     owner_id: str,
-    responder: Callable[[str], tuple[int, str] | None] | None,
+    responder: Callable[[str], tuple[int, str] | None],
 ) -> tuple[list[str], bool]:
     """Run refresh_sleep_of against a local HTTPS proxy and return warnings and refused state."""
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
@@ -601,7 +601,6 @@ def run_sleep_refresh(
             self._reply()
 
         def _reply(self) -> None:
-            assert responder is not None
             reply = responder(urlsplit(self.path).path)
             if reply is None:
                 self.close_connection = True
@@ -618,38 +617,32 @@ def run_sleep_refresh(
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    def execute_refresh(proxy: str) -> tuple[list[str], bool]:
-        warnings: list[str] = []
-        with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
-            db.add_notice_handler(
-                lambda diag: warnings.append(diag.message_primary) if diag.message_primary else None
-            )
-            db.execute(
-                "select extensions.http_set_curlopt('CURLOPT_PROXY', %s),"
-                " extensions.http_set_curlopt('CURLOPT_CAINFO', %s)",
-                (proxy, str(cert)),
-            )
-            db.execute(
-                "select gut_tracker.refresh_sleep_of(%s, 'google-token', 'id', 'secret')",
-                (owner_id,),
-            )
-            refused = db.execute(
-                "select refused from gut_tracker.google_health where user_id = %s",
-                (owner_id,),
-            ).fetchone()[0]
-        return warnings, refused
-
-    if responder is None:
-        with socket.socket() as unused:
-            unused.bind(("127.0.0.1", 0))
-            port = unused.getsockname()[1]
-        return execute_refresh(f"http://127.0.0.1:{port}")
-
     with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            return execute_refresh(f"http://127.0.0.1:{server.server_address[1]}")
+            proxy = f"http://127.0.0.1:{server.server_address[1]}"
+            warnings: list[str] = []
+            with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
+                db.add_notice_handler(
+                    lambda diag: (
+                        warnings.append(diag.message_primary) if diag.message_primary else None
+                    )
+                )
+                db.execute(
+                    "select extensions.http_set_curlopt('CURLOPT_PROXY', %s),"
+                    " extensions.http_set_curlopt('CURLOPT_CAINFO', %s)",
+                    (proxy, str(cert)),
+                )
+                db.execute(
+                    "select gut_tracker.refresh_sleep_of(%s, 'google-token', 'id', 'secret')",
+                    (owner_id,),
+                )
+                refused = db.execute(
+                    "select refused from gut_tracker.google_health where user_id = %s",
+                    (owner_id,),
+                ).fetchone()[0]
+            return warnings, refused
         finally:
             server.shutdown()
 
@@ -673,11 +666,11 @@ def run_sleep_refresh(
             True,
         ),
         (
-            (400, "<html>secret-token-html</html>"),
+            (400, '{"error":"invalid_client","error_description":"secret-token-other-400"}'),
             (200, "{}"),
-            "secret-token-html",
+            "secret-token-other-400",
             ["400", "token request"],
-            ["22P02"],
+            ["refused", "invalid_grant"],
             False,
         ),
         (
@@ -818,12 +811,8 @@ def test_sleep_refresh_warnings_leave_cause_but_no_body_or_error_text(
         headers=person.headers,
     ).raise_for_status()
 
-    if token_reply is None:
-        responder = None
-    else:
-
-        def responder(path: str) -> tuple[int, str] | None:
-            return token_reply if path == "/token" else sleep_reply
+    def responder(path: str) -> tuple[int, str] | None:
+        return token_reply if path == "/token" else sleep_reply
 
     warnings, refused = run_sleep_refresh(tmp_path, person.id, responder)
     assert len(warnings) == 1

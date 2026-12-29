@@ -27,6 +27,7 @@ from assistants import AccessRequest
 from auth import AccessToken, CurrentUser, User, current_user
 from database import Database, Db
 from google_health import AccessRefused, Google, GoogleHealth, Tokens
+from limits import Checks
 from log_model import as_log
 from recognition import (
     TIMEOUT_SECONDS,
@@ -671,6 +672,7 @@ def create_app(
         ):
             app.state.supabase = supabase
             app.state.allowed_emails = allowed_emails
+            app.state.checks = Checks()
             app.state.google_health = GoogleHealth(
                 google,
                 os.environ.get("GOOGLE_HEALTH_CLIENT_ID"),

@@ -133,6 +133,7 @@ address. Postgres and storage policies enforce that, not the backend, so:
   previously connected users must disconnect and reconnect. Until release 2 removes the temporary
   cast, reading the `refresh_token` column through the Data API also shows it opened, for the
   version that ran before; release 2 stops only that column read.
+- Releases migrate before they deploy, so a migration must work with the version still running.
 
 ### Who may use the app
 
@@ -151,18 +152,10 @@ select entry from gut_tracker.allowed_emails order by entry;
 - Taking someone off keeps their data, but they cannot see, export or delete it until they are put
   back. An address stays allowed while its domain is listed.
 
-In a brand-new environment, create and fill the table before its first migration runs (the migration
-refuses to run while the list is empty):
-
-```sql
-create schema if not exists gut_tracker;
-create table if not exists gut_tracker.allowed_emails (
-  entry text primary key check (entry = lower(entry) and entry ~ '^[^@[:space:]]*@[^@[:space:]]+$')
-);
-alter table gut_tracker.allowed_emails enable row level security;
-insert into gut_tracker.allowed_emails values ('new@example.com');
-```
-- Releases migrate before they deploy, so a migration must work with the version still running.
+In a brand-new environment, before its first migration runs (the migration refuses to run while the
+list is empty), run `create schema if not exists gut_tracker;`, the `create table` statement at the
+top of `supabase/migrations/20261229160000_allowed_emails.sql`, and the `insert` statement above in
+that environment's SQL editor.
 
 ### Run and test locally
 

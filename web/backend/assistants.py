@@ -30,6 +30,7 @@ from database import call_without_user
 
 MCP_PATH = "/mcp"
 RESOURCE_METADATA = f"/.well-known/oauth-protected-resource{MCP_PATH}"
+MOST_REGISTRATION_BYTES = 16 * 1024
 
 # None of these addresses returns a user's data.
 oauth = APIRouter()
@@ -156,7 +157,7 @@ def oauth_error(error: str) -> JSONResponse:
     return JSONResponse({"error": error}, 400)
 
 
-@oauth.post("/oauth/register")
+@oauth.post("/oauth/register", max_body_size=MOST_REGISTRATION_BYTES)
 async def register(request: Request) -> JSONResponse:
     try:
         client = Client.model_validate_json(await request.body())
@@ -173,6 +174,7 @@ async def register(request: Request) -> JSONResponse:
     return JSONResponse(registered, 201)
 
 
+# Kept on the app's default limit: a client id is longer than the registration it encodes.
 @oauth.post("/oauth/token")
 async def exchange_code(
     request: Request,

@@ -38,6 +38,7 @@ from recognition import (
     Unavailable,
     Unusable,
 )
+from response_headers import ResponseHeaders
 from suspects import Suspect
 
 logger = logging.getLogger(__name__)
@@ -459,7 +460,6 @@ async def read_photo(meal_id: UUID, photos: MealPhotos) -> Response:
     return Response(
         await photos.read(photo_name(meal_id)),
         media_type="image/jpeg",
-        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -612,7 +612,7 @@ async def export_for_chat(first_day: date, last_day: date, db: Db) -> Response:
     text = chat_export.as_text(
         first_day, last_day, as_log(rows, first_day, last_day), await all_suspects(db)
     )
-    return PlainTextResponse(text, headers={"Cache-Control": "no-store"})
+    return PlainTextResponse(text)
 
 
 @signed_in.get("/export/everything")
@@ -633,7 +633,6 @@ async def export_everything(db: Db, photos: MealPhotos) -> Response:
     return StreamingResponse(
         full_export.as_zip(data, await photos.names(), photos.read),
         media_type="application/zip",
-        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -663,8 +662,6 @@ class WebApp(StaticFiles):
         response.headers["Cache-Control"] = (
             "public, max-age=31536000, immutable" if top == ("assets",) else "no-cache"
         )
-        # Otherwise another site could put the Approve button under the user's finger.
-        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
         return response
 
 
@@ -718,6 +715,7 @@ def create_app(
         lifespan=lifespan,
         max_body_size=MOST_BYTES,
     )
+    app.add_middleware(ResponseHeaders, supabase_url=supabase_url)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

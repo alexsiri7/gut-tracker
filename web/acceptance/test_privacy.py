@@ -171,14 +171,16 @@ def requests_for_health_data(phone: Phone) -> list[Request]:
     expect(photo).not_to_have_js_property("naturalWidth", 0)
     phone.page.remove_listener("response", responses.append)
 
-    found = [r for r in responses if r.url.startswith("http") and has_health_data(r)]
-    kinds = {is_image(r) for r in found}
+    # Asked again, since the browser drops the content of an answer that the app did not read.
+    asked = [r.request for r in responses if r.url.startswith("http")]
+    answers = [
+        (request, send_again(request, phone.page.context.request, phone.access_token))
+        for request in asked
+    ]
+    found = [(request, answer) for request, answer in answers if has_health_data(answer)]
+    kinds = {is_image(answer) for _, answer in found}
     assert kinds == {True, False}, "expected the photo and the entry among the responses"
-    requests = [r.request for r in found]
-    for request in requests:
-        answer = send_again(request, phone.page.context.request, phone.access_token)
-        assert has_health_data(answer), f"sending {request.url} again gives {answer}"
-    return requests
+    return [request for request, _ in found]
 
 
 def has_health_data(response: Response | APIResponse) -> bool:

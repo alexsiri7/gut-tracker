@@ -2,7 +2,7 @@ import asyncio
 import json
 from base64 import urlsafe_b64encode
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -758,17 +758,14 @@ def test_simultaneous_made_up_credentials_stop_reaching_supabase(app_for, monkey
     monkeypatch.setattr("limits.monotonic", lambda: 1000.0)
     attempt, refusal = WAYS_IN[way]
 
-    async def run() -> tuple[list[int], int, int]:
+    async def run() -> tuple[list[int], int]:
         asked = 0
-        full = asyncio.Event()
         release = asyncio.Event()
 
         async def supabase(request: httpx.Request) -> httpx.Response:
             nonlocal asked
             asked += 1
-            if asked == 60:
-                full.set()
-            elif asked > 60:
+            if asked > 60:
                 release.set()
             await release.wait()
             if request.url.path == "/auth/v1/user":
@@ -784,20 +781,14 @@ def test_simultaneous_made_up_credentials_stop_reaching_supabase(app_for, monkey
                 transport=httpx.ASGITransport(app=app), base_url="http://testserver"
             ) as client,
         ):
-            in_flight = [asyncio.create_task(attempt(client, n)) for n in range(60)]
-            waiter = asyncio.create_task(full.wait())
-            await asyncio.wait([waiter, *in_flight], return_when=asyncio.FIRST_COMPLETED)
-            waiter.cancel()
-            with suppress(asyncio.CancelledError):
-                await waiter
-            extra = await attempt(client, 60)
+            tasks = [asyncio.create_task(attempt(client, n)) for n in range(61)]
+            # Correctly limited, the first to finish is the one refused while 60 are held.
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             release.set()
-            answers = [response.status_code for response in await asyncio.gather(*in_flight)]
-            return answers, extra.status_code, asked
+            return [r.status_code for r in await asyncio.gather(*tasks)], asked
 
-    answers, extra, asked = asyncio.run(run())
-    assert answers == [refusal] * 60
-    assert extra == 429
+    answers, asked = asyncio.run(run())
+    assert sorted(answers) == sorted([refusal] * 60 + [429])
     assert asked == 60
 
 

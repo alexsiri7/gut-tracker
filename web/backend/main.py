@@ -23,11 +23,11 @@ import assistants
 import chat_export
 import full_export
 import suspects
-from assistant_tools import as_log
 from assistants import AccessRequest
 from auth import AccessToken, CurrentUser, User, current_user
 from database import Database, Db
 from google_health import AccessRefused, Google, GoogleHealth, Tokens
+from log_model import as_log
 from recognition import (
     TIMEOUT_SECONDS,
     Dish,

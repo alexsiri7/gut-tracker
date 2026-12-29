@@ -3,7 +3,7 @@
 from collections import defaultdict
 from datetime import date
 
-from assistant_tools import (
+from log_model import (
     Day,
     Drink,
     Entry,

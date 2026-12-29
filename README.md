@@ -43,8 +43,8 @@ defines them. The hosted Supabase projects are shared with other apps, so:
   bucket, a storage policy, a scheduled job or a Vault secret, has `gut-tracker` in its name. Never
   change anything outside, `public` included.
 - Accounts are shared too. The backend lets in only the addresses in `ALLOWED_EMAILS`, separated by
-  spaces; `@example.com` stands for a whole domain. Never delete an account to delete its data:
-  that would delete the user's data in the other apps.
+  spaces (`@example.com` stands for a whole domain), and only once Supabase has them as confirmed.
+  Never delete an account to delete its data: that would delete the user's data in the other apps.
 - `supabase/migrate.sh` applies migrations and keeps its own list of them. Do not use
   `supabase db push` or `supabase config push` on the hosted projects.
 
@@ -81,7 +81,8 @@ address. Postgres and storage policies enforce that, not the backend, so:
   take from the same allowance.
 - Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`. The one
   exception is `/mcp`, which takes no session: `McpEndpoint` in `web/backend/assistants.py` lets in
-  only a token of an assistant that was not revoked and whose owner is in `ALLOWED_EMAILS`.
+  only a token of an assistant that was not revoked and whose owner is in `ALLOWED_EMAILS` with a
+  confirmed address.
 - An entry stores its time and the phone's UTC offset then. Its day is derived from both, as in
   `drinks`. Go by that day, never by the server's date.
 - The table of a new kind of log entry goes into `sleep_import_start`: sleep is imported from the
@@ -95,10 +96,10 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - Suspects are counted in the view `gut_tracker.suspects`. Whatever reports them reads it with
   `web/backend/suspects.py` and never counts again, so that the counts are the same everywhere.
 - An AI assistant the user approved holds a token that is no Supabase session. It only works as the
-  argument of a few functions: `read_log` and `read_suspects`, which act as its owner in a read-only
-  transaction, and `assistant_owner`, which gives the owner's user id and email address. So whoever
-  has the token can get those too. `gut_tracker.assistants` stores its hash. Deleting the row revokes
-  it at once.
+  argument of a few functions, and only while the owner's address is confirmed: `read_log` and
+  `read_suspects`, which act as its owner in a read-only transaction, and `assistant_owner`, which
+  gives the owner's user id and email address. So whoever has the token can get those too.
+  `gut_tracker.assistants` stores its hash. Deleting the row revokes it at once.
 - Requests without a session (`anon`) can use the schema, for those functions. So revoke every new
   function from `public`: otherwise anyone can call it.
 - Only Postgres acts for a user who is not there. Besides what it does for assistants, `pg_cron` runs

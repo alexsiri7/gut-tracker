@@ -57,10 +57,14 @@ async def current_user(request: Request, token: AccessToken) -> User:
     if response.status_code != 200:
         raise HTTPException(503)
     user = response.json()
-    if not is_allowed(user["email"], request.app.state.allowed_emails):
+    # Absent for an account without an address, such as an anonymous one.
+    email = user.get("email") or ""
+    # Until the address is confirmed, anyone can have signed up with it.
+    confirmed = user.get("email_confirmed_at")
+    if not confirmed or not is_allowed(email, request.app.state.allowed_emails):
         raise HTTPException(403)
     checks.let_in(user["id"], allowance)
-    return User(id=user["id"], email=user["email"])
+    return User(id=user["id"], email=email)
 
 
 def is_allowed(email: str, allowed: list[str]) -> bool:

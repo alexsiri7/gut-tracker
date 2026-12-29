@@ -1041,3 +1041,20 @@ def test_api_refuses_a_session_that_signed_out(supabase, app):
     assert app.get("/api/me", headers=person.headers).json()["id"] == person.id
     supabase.post("/auth/v1/logout", headers=person.headers).raise_for_status()
     assert app.get("/api/me", headers=person.headers).status_code == 401
+
+
+def test_only_a_confirmed_address_lets_a_user_and_their_assistant_in(supabase, app):
+    person = sign_up(supabase)
+    token = connect(app, person)
+    assert call_tool(app, token, "read_suspects").status_code == 200
+
+    # The local stack confirms every address at once, so this takes it back.
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.execute("update auth.users set email_confirmed_at = null where id = %s", (person.id,))
+    # Supabase itself still accepts the session.
+    known = supabase.get("/auth/v1/user", headers=person.headers).raise_for_status().json()
+    assert known["email"].endswith("@example.com")
+    assert app.get("/api/me", headers=person.headers).status_code == 403
+    assert call_tool(app, token, "read_suspects").status_code == 401
+    direct = supabase.post("/rest/v1/rpc/read_suspects", json={"token": token})
+    assert direct.status_code == 401

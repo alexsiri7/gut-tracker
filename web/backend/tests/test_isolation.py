@@ -564,7 +564,9 @@ def test_connection_state_does_not_show_the_google_token(supabase, app):
 
 
 @pytest.mark.parametrize("role", ["anon", "authenticated"])
-@pytest.mark.parametrize("routine", ["secret", "refresh_sleep_of", "refresh_sleep"])
+@pytest.mark.parametrize(
+    "routine", ["secret", "seal_token", "open_token", "refresh_sleep_of", "refresh_sleep"]
+)
 def test_the_refresh_of_all_users_is_closed_to_the_api(role, routine):
     with psycopg.connect(os.environ["DB_URL"]) as db:
         allowed = db.execute(
@@ -573,6 +575,172 @@ def test_the_refresh_of_all_users_is_closed_to_the_api(role, routine):
             (role, routine),
         )
         assert allowed.fetchall() == [(False,)]
+
+
+def test_google_token_is_sealed_on_connect_reconnect_and_patch(supabase, app, monkeypatch):
+    person = sign_up(supabase)
+    merge = {"Prefer": "resolution=merge-duplicates"}
+
+    def stored_token() -> tuple[str, str]:
+        with psycopg.connect(os.environ["DB_URL"]) as db:
+            row = db.execute(
+                "select refresh_token::text, gut_tracker.open_token(refresh_token, user_id)"
+                " from gut_tracker.google_health where user_id = %s",
+                (person.id,),
+            ).fetchone()
+        assert row is not None
+        return row
+
+    supabase.post(
+        "/rest/v1/google_health",
+        json={"refresh_token": "first-token", "refused": False},
+        headers={**person.headers, **merge},
+    ).raise_for_status()
+    raw, opened = stored_token()
+    assert "first-token" not in raw
+    assert opened == "first-token"
+
+    supabase.post(
+        "/rest/v1/google_health",
+        json={"refresh_token": "second-token", "refused": False},
+        headers={**person.headers, **merge},
+    ).raise_for_status()
+    raw, opened = stored_token()
+    assert "second-token" not in raw
+    assert opened == "second-token"
+
+    supabase.patch(
+        "/rest/v1/google_health",
+        params={"user_id": f"eq.{person.id}"},
+        json={"refresh_token": "third-token"},
+        headers=person.headers,
+    ).raise_for_status()
+    raw, opened = stored_token()
+    assert "third-token" not in raw
+    assert opened == "third-token"
+
+    revoked: list[str] = []
+
+    async def revoke(_: GoogleHealth, token: str) -> None:
+        revoked.append(token)
+
+    monkeypatch.setattr(GoogleHealth, "revoke", revoke)
+    app.delete("/api/google-health", headers=person.headers).raise_for_status()
+    assert revoked == ["third-token"]
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        assert (
+            db.execute(
+                "select 1 from gut_tracker.google_health where user_id = %s", (person.id,)
+            ).fetchall()
+            == []
+        )
+
+
+def test_only_the_owner_can_open_their_sealed_token_and_service_role_has_no_table_access(supabase):
+    owner, other = sign_up(supabase), sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health",
+        json={"refresh_token": "owners-token"},
+        headers=owner.headers,
+    ).raise_for_status()
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        (sealed,) = db.execute(
+            "select refresh_token::text from gut_tracker.google_health where user_id = %s",
+            (owner.id,),
+        ).fetchone()
+        service_role_privileges = db.execute(
+            "select has_schema_privilege('service_role', 'gut_tracker', 'usage'),"
+            " has_table_privilege('service_role', 'gut_tracker.google_health', 'select'),"
+            " has_function_privilege('service_role', 'gut_tracker.open_token(text, uuid)', 'execute'),"
+            " has_function_privilege('service_role', 'gut_tracker.own_token(text)', 'execute')"
+        ).fetchone()
+
+    assert service_role_privileges == (False, False, False, False)
+    assert (
+        supabase.post("/rest/v1/rpc/own_token", json={"sealed": sealed}, headers=owner.headers)
+        .raise_for_status()
+        .json()
+        == "owners-token"
+    )
+    assert (
+        supabase.post("/rest/v1/rpc/own_token", json={"sealed": sealed}, headers=other.headers)
+        .raise_for_status()
+        .json()
+        is None
+    )
+    assert supabase.post("/rest/v1/rpc/own_token", json={"sealed": sealed}).is_client_error
+    assert supabase.post("/rest/v1/rpc/disconnect_google_health", json={}).is_client_error
+    assert (
+        supabase.post("/rest/v1/rpc/disconnect_google_health", json={}, headers=other.headers)
+        .raise_for_status()
+        .json()
+        == []
+    )
+
+
+def test_previous_version_disconnect_gets_plain_token_until_release_2(supabase):
+    """Temporary compatibility for the version running before sealing; remove in release 2."""
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health",
+        json={"refresh_token": "google-token"},
+        headers=person.headers,
+    ).raise_for_status()
+    response = supabase.delete(
+        "/rest/v1/google_health",
+        headers={**person.headers, "Prefer": "return=representation"},
+        params={"user_id": f"eq.{person.id}", "select": "refresh_token"},
+    )
+    assert response.raise_for_status().json() == [{"refresh_token": "google-token"}]
+
+
+def test_sleep_refresh_skips_an_unopenable_token_without_calling_google(supabase):
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    supabase.post(
+        "/rest/v1/drinks",
+        json={"kind": "coffee", "had_at": "2026-01-01T12:00:00Z", "utc_offset_minutes": 0},
+        headers=person.headers,
+    ).raise_for_status()
+    warnings: list[str] = []
+    with psycopg.connect(os.environ["DB_URL"], autocommit=True) as db:
+        db.add_notice_handler(
+            lambda diag: warnings.append(diag.message_primary) if diag.message_primary else None
+        )
+        db.execute("select extensions.http_set_curlopt('CURLOPT_PROXY', 'http://127.0.0.1:1')")
+        db.execute(
+            "select gut_tracker.refresh_sleep_of(%s, 'not-sealed', 'id', 'secret')",
+            (person.id,),
+        )
+        refused = db.execute(
+            "select refused from gut_tracker.google_health where user_id = %s",
+            (person.id,),
+        ).fetchone()[0]
+    assert warnings == ["the stored Google Health access cannot be opened"]
+    assert refused is False
+
+
+def test_disconnect_warns_and_deletes_an_unopenable_token(supabase):
+    person = sign_up(supabase)
+    supabase.post(
+        "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
+    ).raise_for_status()
+    warnings: list[str] = []
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.add_notice_handler(
+            lambda diag: warnings.append(diag.message_primary) if diag.message_primary else None
+        )
+        db.execute("delete from vault.secrets where name = 'gut-tracker-google-health-token-key'")
+        db.execute("select set_config('request.jwt.claim.sub', %s, true)", (person.id,))
+        db.execute("set local role authenticated")
+        tokens = db.execute("select * from gut_tracker.disconnect_google_health()").fetchall()
+        remaining = db.execute("select 1 from gut_tracker.google_health").fetchall()
+        db.rollback()
+    assert tokens == []
+    assert remaining == []
+    assert len(warnings) == 1 and "google-token" not in warnings[0]
 
 
 def run_sleep_refresh(
@@ -659,7 +827,8 @@ def run_sleep_refresh(
                     (proxy, str(cert)),
                 )
                 db.execute(
-                    "select gut_tracker.refresh_sleep_of(%s, 'google-token', 'id', 'secret')",
+                    "select gut_tracker.refresh_sleep_of(user_id, refresh_token, 'id', 'secret')"
+                    " from gut_tracker.google_health where user_id = %s",
                     (owner_id,),
                 )
                 refused = db.execute(

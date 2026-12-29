@@ -5,7 +5,7 @@ create extension if not exists http with schema extensions;
 
 create table gut_tracker.google_health (
   user_id uuid primary key default auth.uid() references auth.users on delete cascade,
-  -- Useless without the client secret, which is never in a table.
+  -- Plain text until 20261229180000_sealed_google_token.sql, which seals it and says what is protected.
   refresh_token text not null,
   -- Google no longer accepts the token: the user has to reconnect.
   refused boolean not null default false,

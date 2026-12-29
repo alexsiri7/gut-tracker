@@ -538,15 +538,10 @@ async def import_sleep(tokens: Tokens, db: Database, google: GoogleHealth) -> No
 
 
 @signed_in.delete("/google-health", status_code=204)
-async def disconnect_google_health(user: CurrentUser, db: Db, google: Google) -> None:
-    response = await db.ask(
-        "DELETE",
-        "google_health",
-        headers={"Prefer": "return=representation"},
-        params={"user_id": f"eq.{user.id}", "select": "refresh_token"},
-    )
-    for connection in response.json():
-        await google.revoke(connection["refresh_token"])
+async def disconnect_google_health(db: Db, google: Google) -> None:
+    tokens = (await db.ask("POST", "rpc/disconnect_google_health", json={})).json()
+    for token in tokens:
+        await google.revoke(token)
 
 
 class Night(BaseModel):

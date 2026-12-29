@@ -27,6 +27,7 @@ from starlette.types import Receive, Scope, Send
 import assistant_tools
 from auth import is_allowed
 from database import call_without_user
+from limits import Checks
 
 MCP_PATH = "/mcp"
 RESOURCE_METADATA = f"/.well-known/oauth-protected-resource{MCP_PATH}"
@@ -187,6 +188,8 @@ async def exchange_code(
     if grant_type != "authorization_code":
         return oauth_error("unsupported_grant_type")
     code_challenge = base64url(sha256(code_verifier.encode()).digest())
+    checks: Checks = request.app.state.checks
+    allowance = checks.take()
     token = await call_without_user(
         request.app.state.supabase,
         "connect_assistant",
@@ -194,6 +197,7 @@ async def exchange_code(
     )
     if token is None:
         return oauth_error("invalid_grant")
+    allowance.give_back()
     return JSONResponse(
         {"access_token": token, "token_type": "Bearer"}, headers={"Cache-Control": "no-store"}
     )
@@ -225,5 +229,12 @@ class McpEndpoint:
 
 async def has_access(app: FastAPI, token: str) -> bool:
     supabase: httpx.AsyncClient = app.state.supabase
+    checks: Checks = app.state.checks
+    # Not the token itself, so that no list of tokens is kept.
+    assistant = sha256(token.encode()).hexdigest()
+    allowance = checks.take(assistant)
     owners = await call_without_user(supabase, "assistant_owner", {"token": token})
-    return any(is_allowed(owner["email"], app.state.allowed_emails) for owner in owners)
+    if not any(is_allowed(owner["email"], app.state.allowed_emails) for owner in owners):
+        return False
+    checks.let_in(assistant, allowance)
+    return True

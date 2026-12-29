@@ -72,6 +72,9 @@ address. Postgres and storage policies enforce that, not the backend, so:
   after the save, with the user's token. If that fails, it tries again when the user opens Today.
 - The backend passes the user's own token, or the assistant's, on to Supabase. It never holds a
   service-role key.
+- Supabase is asked about each caller, so `web/backend/limits.py` limits checks that do not let the
+  caller in, counted in memory. Any new route that asks Supabase about someone not yet let in must
+  take from the same allowance.
 - Routes that return a user's data go on the `signed_in` router in `web/backend/main.py`. The one
   exception is `/mcp`, which takes no session: `McpEndpoint` in `web/backend/assistants.py` lets in
   only a token of an assistant that was not revoked and whose owner is in `ALLOWED_EMAILS`.

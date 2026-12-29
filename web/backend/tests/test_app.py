@@ -644,3 +644,91 @@ def test_the_largest_photo_is_recognised(recognising):
     photo = b"x" * (10 * KB * KB)
     with recognising(completion(json.dumps(DISH))) as (client, _):
         assert client.post("/api/recognitions", content=photo, headers=BEARER).status_code == 200
+
+
+def session_of(user: str, part: str = "") -> dict[str, str]:
+    claims = urlsafe_b64encode(json.dumps({"sub": user}).encode()).decode().rstrip("=")
+    return {"Authorization": f"Bearer header.{claims}.{part}"}
+
+
+def exchange(client: TestClient, code: str) -> httpx.Response:
+    return client.post("/oauth/token", data={"grant_type": "authorization_code", "code": code})
+
+
+@pytest.fixture
+def refusing(client_for, monkeypatch):
+    """The app with a clock that stands still, where only tokens and codes with "good" work."""
+    clock = [1000.0]
+    monkeypatch.setattr("limits.monotonic", lambda: clock[0])
+    asked: list[httpx.Request] = []
+
+    def supabase(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        path = request.url.path
+        if path == "/auth/v1/user":
+            if not request.headers["authorization"].endswith("good"):
+                return httpx.Response(401)
+            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+        good = b"good" in request.content
+        if path.endswith("/connect_assistant"):
+            return httpx.Response(200, text='"token"' if good else "null")
+        return owned_by("a@example.com") if good else httpx.Response(200, json=[])
+
+    with client_for(supabase) as client:
+        yield client, asked, clock
+
+
+def as_assistant(client: TestClient, token: str) -> httpx.Response:
+    return client.post("/mcp", json=TOOLS, headers={**ACCEPT, "Authorization": f"Bearer {token}"})
+
+
+ACCEPT = {"Accept": "application/json, text/event-stream"}
+TOOLS = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+WAYS_IN = {
+    "session": (lambda c, n: c.get("/api/me", headers=session_of(f"made up {n}")), 401),
+    "assistant": (lambda c, n: as_assistant(c, f"made up {n}"), 401),
+    "code": (lambda c, n: exchange(c, f"made up {n}"), 400),
+}
+
+
+@pytest.mark.parametrize("way", WAYS_IN)
+def test_a_flood_of_made_up_credentials_stops_reaching_supabase(refusing, way):
+    client, asked, clock = refusing
+    attempt, refusal = WAYS_IN[way]
+    answers = [attempt(client, n) for n in range(61)]
+    assert [answer.status_code for answer in answers] == [refusal] * 60 + [429]
+    assert "www-authenticate" not in answers[-1].headers
+    # They share one allowance, so changing the way in does not help.
+    assert [other(client, 0).status_code for other, _ in WAYS_IN.values()] == [429] * 3
+    assert len(asked) == 60
+    clock[0] += 1
+    assert attempt(client, 0).status_code == refusal
+    assert attempt(client, 0).status_code == 429
+
+
+def test_a_flood_does_not_lock_out_who_was_let_in_before(refusing):
+    client, _, _ = refusing
+    assert client.get("/api/me", headers=session_of("1", "good")).status_code == 200
+    assert as_assistant(client, "good").status_code == 200
+    for n in range(61):
+        flooded = client.get("/api/me", headers=session_of(f"made up {n}"))
+    assert flooded.status_code == 429
+    # The phone's token changes every hour.
+    assert client.get("/api/me", headers=session_of("1", "new-good")).status_code == 200
+    assert as_assistant(client, "good").status_code == 200
+
+
+def test_use_that_is_let_in_is_not_limited(refusing):
+    client, _, _ = refusing
+    me = session_of("1", "good")
+    assert {client.get("/api/me", headers=me).status_code for _ in range(200)} == {200}
+    assert {as_assistant(client, "good").status_code for _ in range(200)} == {200}
+    assert {exchange(client, "good").status_code for _ in range(200)} == {200}
+
+
+def test_naming_a_known_user_does_not_get_around_the_limit(refusing):
+    client, asked, _ = refusing
+    assert client.get("/api/me", headers=session_of("1", "good")).status_code == 200
+    forged = [client.get("/api/me", headers=session_of("1", "bad")).status_code for _ in range(61)]
+    assert forged == [401] * 60 + [429]
+    assert len(asked) == 61

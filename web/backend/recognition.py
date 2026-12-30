@@ -21,7 +21,7 @@ COMPLETIONS = "https://router.eu.requesty.ai/v1/chat/completions"
 MODEL = "vertex/gemini-3.8-flash@eu"
 TIMEOUT_SECONDS = 45
 # Every call costs money and holds a photo in memory. One opening of Today asks for up to
-# main.MOST_LATE_MEALS, so more than that have to fit at once.
+# late_recognition.MOST_LATE_MEALS, so more than that have to fit at once.
 CALLS_AT_ONCE = 8
 CALLS_A_DAY = 200
 # With TIMEOUT_SECONDS, less than the phone waits (RECOGNITION_TIMEOUT in mealModel.ts).

@@ -27,7 +27,8 @@ from fastapi.testclient import TestClient
 
 from database import SCHEMA
 from google_health import GoogleHealth
-from main import MOST_PHOTO_BYTES, create_app, photo_name
+from main import MOST_PHOTO_BYTES, create_app
+from photos import photo_name
 
 STACK = ("API_URL", "PUBLISHABLE_KEY", "DB_URL")
 if missing := [name for name in STACK if name not in os.environ]:
@@ -1488,7 +1489,7 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
 
     monkeypatch.setattr(GoogleHealth, "revoke", revoke)
     # So that listing takes more than one page.
-    monkeypatch.setattr("main.PHOTOS_AT_ONCE", 1)
+    monkeypatch.setattr("photos.PHOTOS_AT_ONCE", 1)
     owner, token = someone_with_all_kinds_of_data(supabase, app)
     other, others_token = someone_with_all_kinds_of_data(supabase, app)
     rows, others_rows = stored(owner), stored(other)

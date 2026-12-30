@@ -5,8 +5,8 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from starlette.exceptions import HTTPException
 
+from database import DatabaseUnavailable, SessionRefused
 from jpeg import NotJpeg
 from late_recognition import LateRecognition
 from photos import PhotoMissing, StorageUnavailable
@@ -151,7 +151,8 @@ def test_permanent_failures_settle_meal_with_empty_dish(
         (FakeDb(), FakePhotos(StorageUnavailable("503")), FakeRecognition()),
         (FakeDb(), FakePhotos(), FakeRecognition(turn_error=Unavailable("busy"))),
         (FakeDb(), FakePhotos(), FakeRecognition(dish=Unavailable("down"))),
-        (FakeDb(fail=HTTPException(503)), FakePhotos(), FakeRecognition()),
+        (FakeDb(fail=DatabaseUnavailable()), FakePhotos(), FakeRecognition()),
+        (FakeDb(fail=SessionRefused()), FakePhotos(), FakeRecognition()),
     ],
 )
 def test_outages_leave_meal_waiting(

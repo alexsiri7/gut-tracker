@@ -3,11 +3,13 @@
 from dataclasses import dataclass, field
 from time import monotonic
 
-from fastapi import HTTPException
-
 # Refused checks a caller can cause at once, and how many more each second after that.
 MOST_REFUSALS = 60
 REFUSALS_A_SECOND = 1
+
+
+class TooManyRefusals(Exception):
+    """Too many checks did not let the caller in."""
 
 
 @dataclass
@@ -21,7 +23,7 @@ class Allowance:
         self.left = min(MOST_REFUSALS, self.left + earned)
         self.counted_at = now
         if self.left < 1:
-            raise HTTPException(429)
+            raise TooManyRefusals
         self.left -= 1
 
     def give_back(self) -> None:

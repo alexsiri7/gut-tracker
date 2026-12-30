@@ -23,14 +23,15 @@ from starlette.types import Scope
 import assistants
 import chat_export
 import full_export
+import sleep_import
 import suspects
 from assistants import AccessRequest
 from auth import CurrentUser, User, current_user
-from database import Database, Db
-from google_health import AccessRefused, Google, GoogleHealth, Tokens
+from database import Database, DatabaseUnavailable, Db, SessionRefused
+from google_health import ConsentRefused, Google, GoogleHealth, GoogleUnavailable
 from jpeg import NotJpeg, only_image
 from late_recognition import LATE_SECONDS, MOST_LATE_MEALS, Late
-from limits import Checks
+from limits import Checks, TooManyRefusals
 from log_model import as_log
 from photos import MealPhotos, PhotoMissing, StorageUnavailable, photo_name
 from recognition import (
@@ -330,28 +331,7 @@ async def connect_google_health(consent: Consent, db: Db, google: Google) -> Non
     if not google.is_set_up:
         raise HTTPException(503)
     tokens = await google.exchange_code(consent.code, consent.redirect_uri)
-    await db.ask(
-        "POST",
-        "google_health",
-        headers={"Prefer": "resolution=merge-duplicates"},
-        json={"refresh_token": tokens.refresh, "refused": False},
-    )
-    try:
-        await import_sleep(tokens, db, google)
-    except (httpx.HTTPError, HTTPException) as error:
-        # The user is connected all the same, and the hourly refresh tries again.
-        logger.warning("The first sleep import failed: %r", error)
-
-
-async def import_sleep(tokens: Tokens, db: Database, google: GoogleHealth) -> None:
-    start = (await db.ask("POST", "rpc/sleep_import_start", json={})).json()
-    if start is None:
-        return
-    try:
-        points = await google.sleep_since(tokens.access, date.fromisoformat(start))
-    except AccessRefused:
-        points = None
-    await db.ask("POST", "rpc/record_sleep", json={"token": tokens.refresh, "data_points": points})
+    await sleep_import.connect(tokens, db, google)
 
 
 @signed_in.delete("/google-health", status_code=204)
@@ -558,9 +538,17 @@ def create_app(
 
         return handle
 
-    app.add_exception_handler(PhotoMissing, map_status(404))
-    app.add_exception_handler(NotJpeg, map_status(415))
-    app.add_exception_handler(StorageUnavailable, map_status(503))
+    for error, status in {
+        PhotoMissing: 404,
+        NotJpeg: 415,
+        StorageUnavailable: 503,
+        SessionRefused: 401,
+        TooManyRefusals: 429,
+        ConsentRefused: 502,
+        DatabaseUnavailable: 503,
+        GoogleUnavailable: 503,
+    }.items():
+        app.add_exception_handler(error, map_status(status))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

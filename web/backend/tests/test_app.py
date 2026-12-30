@@ -800,6 +800,71 @@ def test_every_answer_limits_what_the_browser_does_with_it(client_for, path):
     assert headers["strict-transport-security"] == "max-age=31536000"
 
 
+def test_domain_errors_keep_their_status_json_body_and_security_headers(client_for, monkeypatch):
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_ID", "id")
+    monkeypatch.setenv("GOOGLE_HEALTH_CLIENT_SECRET", "secret")
+    monkeypatch.setattr("limits.monotonic", lambda: 1000.0)
+
+    def assert_headers(response: httpx.Response, status: int, detail: str) -> None:
+        assert response.status_code == status
+        assert response.json() == {"detail": detail}
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert "content-security-policy" in response.headers
+
+    # 401 SessionRefused from PostgREST after /auth/v1/user succeeded
+    with client_for(
+        lambda r: account() if r.url.path == "/auth/v1/user" else httpx.Response(401)
+    ) as client:
+        assert_headers(
+            client.get("/api/drinks?day=2026-01-01", headers=BEARER), 401, "Unauthorized"
+        )
+
+    # 502 ConsentRefused and 503 GoogleUnavailable from exchange_code
+    consent = {"code": "code", "redirect_uri": "https://app.test/settings"}
+    for reply, status, detail in [
+        (httpx.Response(400), 502, "Bad Gateway"),
+        (None, 503, "Service Unavailable"),
+    ]:
+
+        def google_reply(request: httpx.Request, reply=reply) -> httpx.Response:
+            if request.url.path == "/auth/v1/user":
+                return account()
+            if reply is None:
+                raise httpx.ConnectError("down", request=request)
+            return reply
+
+        with client_for(google_reply) as client:
+            assert_headers(
+                client.post("/api/google-health", json=consent, headers=BEARER), status, detail
+            )
+
+    # 429 TooManyRefusals
+    with client_for(lambda _: httpx.Response(401)) as client:
+        for n in range(60):
+            client.get("/api/me", headers=session_of(f"stranger-{n}"))
+        assert_headers(
+            client.get("/api/me", headers=session_of("stranger-60")), 429, "Too Many Requests"
+        )
+
+    # 503 DatabaseUnavailable on /mcp
+    with client_for(supabase_down) as client:
+        assert_headers(ask_mcp(client), 503, "Service Unavailable")
+
+
+@pytest.mark.parametrize("status", [401, 503])
+def test_mcp_tool_returns_fixed_message_on_database_error(client_for, status):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/assistant_owner"):
+            return owned_by("a@example.com")
+        return httpx.Response(status)
+
+    with client_for(supabase) as client:
+        result = ask_mcp(client, "tools/call", name="read_suspects", arguments={}).json()["result"]
+    assert result["isError"] is True
+    assert "The log cannot be read right now. Try again later." in result["content"][0]["text"]
+
+
 def test_a_users_data_is_not_kept_by_the_browser(client_for):
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/auth/v1/user":

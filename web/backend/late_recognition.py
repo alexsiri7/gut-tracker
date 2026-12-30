@@ -6,10 +6,9 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, Request
-from starlette.exceptions import HTTPException
 
 from auth import CurrentUser
-from database import Database, Db
+from database import Database, DatabaseError, Db
 from jpeg import NotJpeg
 from photos import MealPhotos, PhotoMissing, Photos, StorageUnavailable, photo_name
 from recognition import Dish, PhotoRecognition, Recognition, Unavailable, Unusable
@@ -66,7 +65,7 @@ class LateRecognition:
                     "hidden": dish.hidden_ingredients,
                 },
             )
-        except (Unavailable, StorageUnavailable, HTTPException) as error:
+        except (Unavailable, StorageUnavailable, DatabaseError) as error:
             logger.warning("A saved meal still awaits recognition: %r", error)
             return False
         return True

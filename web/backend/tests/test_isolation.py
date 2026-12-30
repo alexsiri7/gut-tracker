@@ -1284,11 +1284,26 @@ def test_every_use_of_a_token_is_recorded(supabase, app):
             )
         use()
         with psycopg.connect(os.environ["DB_URL"]) as db:
-            row = db.execute(
+            first = db.execute(
                 "select last_used_at from gut_tracker.assistants where user_id = %s",
                 (person.id,),
             ).fetchone()
-        assert row is not None and row[0] is not None
+            assert first is not None and first[0] is not None
+            row = db.execute(
+                "update gut_tracker.assistants"
+                " set last_used_at = now() - interval '1 hour'"
+                " where user_id = %s returning last_used_at",
+                (person.id,),
+            ).fetchone()
+        assert row is not None
+        earlier = row[0]
+        use()
+        with psycopg.connect(os.environ["DB_URL"]) as db:
+            later = db.execute(
+                "select last_used_at from gut_tracker.assistants where user_id = %s",
+                (person.id,),
+            ).fetchone()
+        assert later is not None and later[0] > earlier
 
 
 def test_acting_for_the_owner_cannot_write(supabase, app):

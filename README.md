@@ -67,8 +67,8 @@ address. Postgres and storage policies enforce that, not the backend, so:
   and each it reads from storage, and refuses anything that does not start as a JPEG (with `415`,
   and waiting recognition stops trying it), except that the full export keeps such a stored file as
   it is so an owner does not lose it. A file uploaded straight to storage keeps its metadata there,
-  so anything that sends or shows a photo must get it through `Photos.read` (the full export:
-  `Photos.read_for_export`).
+  so anything that sends or shows a photo must get it through `Photos.read` in
+  `web/backend/photos.py` (the full export: `Photos.read_for_export`).
 - A meal's `foods` and `ingredients` hold only what the user entered or accepted. What recognition
   added after the save is in `unchecked_foods` and `unchecked_ingredients` until the user accepts it.
   `unconfirmed_ingredients` are likely ones that a photo cannot show: never count them as eaten.
@@ -78,8 +78,9 @@ address. Postgres and storage policies enforce that, not the backend, so:
   EU, and nothing else. Never add anything about the user, the meal or the log. It recognises at most
   8 photos at once and 200 per user per UTC day, counted in memory; a waiting meal beyond that keeps
   waiting.
-- A meal saved before its photo was recognised has `awaiting_recognition`. The backend fills it in
-  after the save, with the user's token. If that fails, it tries again when the user opens Today.
+- A meal saved before its photo was recognised has `awaiting_recognition`. The backend
+  (`web/backend/late_recognition.py`) fills it in after the save, with the user's token. If that
+  fails, it tries again when the user opens Today.
 - The backend passes the user's own token, or the assistant's, on to Supabase. It never holds a
   service-role key.
 - Supabase is asked about each caller, so `web/backend/limits.py` limits checks that do not let the

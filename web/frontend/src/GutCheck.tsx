@@ -9,7 +9,7 @@ import {
   STOOL_TYPES,
   SYMPTOMS,
   UNANSWERED,
-} from './gutCheck'
+} from './gutCheckModel'
 import { type OnSaveEndedAway, useSave } from './useSave'
 import { capitalised } from './weeklyMeasures'
 

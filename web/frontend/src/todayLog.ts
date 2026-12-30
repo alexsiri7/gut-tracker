@@ -1,4 +1,4 @@
-import { gutCheckLines, type SavedGutCheck } from './gutCheck'
+import { gutCheckLines, type SavedGutCheck } from './gutCheckModel'
 import { accepted, isUnchecked, type Meal } from './mealModel'
 import { type CheckIn, checkInText } from './weeklyMeasures'
 

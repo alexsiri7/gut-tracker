@@ -31,6 +31,12 @@ test('latestDrink picks the later of a tapped drink and a meal drink, breaking t
     type: 'meal',
     meal: laterMeal,
   })
+  expect(
+    latestDrink({ day: '2026-03-01', drinks: [], meals: [laterMeal, earlierMeal] }, 'coffee'),
+  ).toEqual({
+    type: 'meal',
+    meal: laterMeal,
+  })
   expect(latestDrink({ day: '2026-03-01', drinks: [drink], meals: [earlierMeal] }, 'coffee')).toEqual(
     { type: 'drink', drink },
   )
@@ -120,6 +126,13 @@ test('mergedLog keeps same-day results on partial failure, never results of anot
     gutChecks: [],
     checkIns: [checkIn],
     meals: [],
+  })
+  expect(mergedLog(shown, '2026-03-01', { drinks: [], meals: undefined })).toEqual({
+    day: '2026-03-01',
+    drinks: [],
+    gutChecks: [],
+    checkIns: [checkIn],
+    meals: [yesterdayMeal],
   })
 
   expect(

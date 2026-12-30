@@ -737,6 +737,20 @@ test('when only meals fail to load, the log says so and drinks still count', asy
   await button('Add coffee')
 })
 
+test('after a tap whose meals fail to reload, undo still waits for meals', async () => {
+  let down = false
+  serverAnswers(async (path, init) => {
+    if (path === '/api/drinks' && init.method === 'POST') down = true
+    else if (down && path.startsWith('/api/meals?')) return new Response('', { status: 503 })
+    if (path.startsWith('/api/drinks')) return new Response(JSON.stringify([COFFEE]))
+    return new Response(path === '/api/me' ? '{}' : '[]')
+  })
+  open('/', SESSION)
+  ;(await button('Add coffee')).click()
+  await button('Try again')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Undo coffee' }).disabled).toBe(true)
+})
+
 test('a meal lists at most 50 foods, as the server allows', async () => {
   const foods = Array.from({ length: 49 }, (_, index) => `Food ${index}`)
   serverAnswers(async (path) =>

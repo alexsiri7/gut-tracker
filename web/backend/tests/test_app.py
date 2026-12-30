@@ -851,7 +851,8 @@ def test_domain_errors_keep_their_status_json_body_and_security_headers(client_f
         assert_headers(ask_mcp(client), 503, "Service Unavailable")
 
 
-def test_late_recognition_keeps_meal_waiting_on_database_outage(client_for, monkeypatch):
+@pytest.mark.parametrize("status", [401, 503])
+def test_late_recognition_keeps_meal_waiting_on_database_outage(client_for, monkeypatch, status):
     monkeypatch.setenv("REQUESTY_API_KEY", "key")
 
     def internet(request: httpx.Request) -> httpx.Response:
@@ -863,12 +864,25 @@ def test_late_recognition_keeps_meal_waiting_on_database_outage(client_for, monk
             return httpx.Response(200, content=JPEG)
         if request.method == "GET":
             return httpx.Response(200, json=[{"id": MEAL_ID}])
-        return httpx.Response(503)
+        return httpx.Response(status)
 
     with client_for(internet) as client:
         response = client.post("/api/meals/recognition", headers=BEARER)
     assert response.status_code == 200
     assert response.json() == []
+
+
+@pytest.mark.parametrize("status", [401, 503])
+def test_mcp_tool_returns_fixed_message_on_database_error(client_for, status):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/assistant_owner"):
+            return owned_by("a@example.com")
+        return httpx.Response(status)
+
+    with client_for(supabase) as client:
+        result = ask_mcp(client, "tools/call", name="read_suspects", arguments={}).json()["result"]
+    assert result["isError"] is True
+    assert "The log cannot be read right now. Try again later." in result["content"][0]["text"]
 
 
 def test_a_users_data_is_not_kept_by_the_browser(client_for):

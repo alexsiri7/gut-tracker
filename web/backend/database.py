@@ -13,11 +13,15 @@ SCHEMA = "gut_tracker"
 IN_SCHEMA = {"Accept-Profile": SCHEMA, "Content-Profile": SCHEMA}
 
 
-class SessionRefused(Exception):
+class DatabaseError(Exception):
+    """Supabase refused the call or could not answer."""
+
+
+class SessionRefused(DatabaseError):
     """Supabase refused the caller's session token."""
 
 
-class DatabaseUnavailable(Exception):
+class DatabaseUnavailable(DatabaseError):
     """Supabase could not be reached or did not succeed."""
 
 

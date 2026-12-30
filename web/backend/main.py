@@ -28,7 +28,7 @@ import sleep_import
 import suspects
 from assistants import AccessRequest
 from auth import AccessToken, CurrentUser, User, current_user
-from database import Database, DatabaseUnavailable, Db, SessionRefused
+from database import Database, DatabaseError, DatabaseUnavailable, Db, SessionRefused
 from google_health import ConsentRefused, Google, GoogleHealth, GoogleUnavailable
 from jpeg import NotJpeg, only_image
 from limits import Checks, TooManyRefusals
@@ -374,7 +374,7 @@ class LateRecognition:
                     "hidden": dish.hidden_ingredients,
                 },
             )
-        except (Unavailable, DatabaseUnavailable, SessionRefused, HTTPException) as error:
+        except (Unavailable, DatabaseError, HTTPException) as error:
             logger.warning("A saved meal still awaits recognition: %r", error)
             return False
         return True

@@ -3,10 +3,11 @@
 import logging
 from datetime import date
 
-from database import Database, DatabaseUnavailable, SessionRefused
+from database import Database, DatabaseError
 from google_health import AccessRefused, GoogleHealth, GoogleUnavailable, Tokens
 
-logger = logging.getLogger(__name__)
+# Kept on the "main" logger so existing filters and log levels for this warning still match.
+logger = logging.getLogger("main")
 
 
 async def connect(tokens: Tokens, db: Database, google: GoogleHealth) -> None:
@@ -19,7 +20,7 @@ async def connect(tokens: Tokens, db: Database, google: GoogleHealth) -> None:
     )
     try:
         await import_sleep(tokens, db, google)
-    except (GoogleUnavailable, DatabaseUnavailable, SessionRefused) as error:
+    except (GoogleUnavailable, DatabaseError) as error:
         # The user is connected all the same, and the hourly refresh tries again.
         logger.warning("The first sleep import failed: %r", error)
 

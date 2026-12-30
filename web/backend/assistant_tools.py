@@ -11,7 +11,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 import suspects
-from database import DatabaseUnavailable, SessionRefused, call_without_user
+from database import DatabaseError, call_without_user
 from log_model import Log, as_log
 
 MOST_DAYS = 366
@@ -60,7 +60,7 @@ async def ask(context: Context, function: str, **options: Any) -> Any:
     arguments = {"token": request.state.assistant_token, **options.pop("arguments", {})}
     try:
         return await call_without_user(request.app.state.supabase, function, arguments, **options)
-    except (DatabaseUnavailable, SessionRefused) as error:
+    except DatabaseError as error:
         raise ToolError("The log cannot be read right now. Try again later.") from error
 
 

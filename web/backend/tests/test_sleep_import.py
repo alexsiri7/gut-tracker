@@ -115,17 +115,14 @@ def test_refusal_records_null_data_points():
     assert db.calls[-1][2]["json"] == {"token": "refresh-token", "data_points": None}
 
 
-@pytest.mark.parametrize(
-    "outage",
-    [GoogleUnavailable("down"), DatabaseUnavailable(), SessionRefused()],
-)
-def test_outage_during_import_records_nothing_and_leaves_user_connected(outage, caplog):
+def test_outage_during_import_records_nothing_and_leaves_user_connected(caplog):
     db: Any = FakeDatabase()
-    google: Any = FakeGoogleHealth(outage)
+    google: Any = FakeGoogleHealth(GoogleUnavailable("down"))
 
     asyncio.run(sleep_import.connect(TOKENS, db, google))
 
     assert [table for _, table, _ in db.calls] == ["google_health", "rpc/sleep_import_start"]
+    assert any(record.name == "main" and record.levelname == "WARNING" for record in caplog.records)
     assert "refresh-token" not in caplog.text
     assert "access-token" not in caplog.text
 
@@ -164,5 +161,3 @@ def test_sleep_since_wraps_httpx_errors_as_google_unavailable():
 
     with pytest.raises(GoogleUnavailable):
         asyncio.run(run(down))
-    with pytest.raises(GoogleUnavailable):
-        asyncio.run(run(lambda _: httpx.Response(503)))

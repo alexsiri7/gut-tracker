@@ -158,6 +158,23 @@ def test_owner_reads_their_photo(supabase, owner, photo):
     assert list_folder(supabase, owner.id, owner.headers) == [photo.rsplit("/", 1)[1]]
 
 
+@pytest.mark.parametrize("address", ["object", "object/authenticated", "object/info"])
+def test_owner_gets_their_photo_from_each_private_address(supabase, owner, photo, address):
+    response = supabase.get(
+        f"/storage/v1/{address}/gut-tracker-photos/{photo}", headers=owner.headers
+    )
+    assert response.is_success
+    # The info address describes the photo instead of serving it.
+    if address != "object/info":
+        assert response.content == IMAGE
+
+
+def test_owner_can_sign_a_photo_address(supabase, owner, photo):
+    response = sign_url(supabase, photo, owner.headers)
+    assert response.is_success
+    assert supabase.get("/storage/v1" + response.json()["signedURL"]).content == IMAGE
+
+
 @pytest.mark.parametrize(
     "address",
     ["object", "object/public", "object/authenticated", "object/info", "render/image/public"],

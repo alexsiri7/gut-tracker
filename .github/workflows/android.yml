@@ -6,7 +6,11 @@ name: Android
 # they are set, main only builds.
 on:
   pull_request:
-    paths: ["android/**", ".github/workflows/android.yml"]
+    # assetlinks.json is checked by AssetLinkTest. Not under push, which would release to Play.
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+      - "web/frontend/public/.well-known/assetlinks.json"
   push:
     branches: [main]
     paths: ["android/**", ".github/workflows/android.yml"]

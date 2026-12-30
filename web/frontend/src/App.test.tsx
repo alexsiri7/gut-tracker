@@ -67,6 +67,9 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  // Sign-in remembers the page.
+  sessionStorage.clear()
+  localStorage.clear()
 })
 
 test.each(['/', '/suspects'])('signed out, %s shows only sign-in', async (path) => {
@@ -93,6 +96,23 @@ test('a sign-in that cannot start says why', async () => {
   expect(screen.queryByRole('alert')).toBeNull()
   button.click()
   expect((await screen.findByRole('alert')).textContent).toContain('unavailable')
+})
+
+test('signing in from any page returns to the root', async () => {
+  const signInWithOAuth = vi.fn(async () => ({
+    data: { provider: 'google' as const, url: 'https://google.example' },
+    error: null,
+  }))
+  open('/suspects', null, { signInWithOAuth })
+
+  ;(await screen.findByRole('button', { name: 'Sign in with Google' })).click()
+
+  expect(signInWithOAuth).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      provider: 'google',
+      options: expect.objectContaining({ redirectTo: `${window.location.origin}/` }),
+    }),
+  )
 })
 
 test('signing in from the page an assistant opened comes back to it', async () => {
@@ -504,9 +524,11 @@ test('a marked loss counts from the weights of the last six months', () => {
 /** The weekly check-in screen, opened on 11 March 2026 with these earlier check-ins. */
 function openCheckIn(saved: () => CheckIn[]) {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 2, 11, 12) })
-  const fetch = serverAnswers(async (path) =>
-    new Response(JSON.stringify(path === '/api/weekly-measures' ? saved() : {})),
-  )
+  const fetch = serverAnswers(async (path) => {
+    if (path === '/api/weekly-measures') return new Response(JSON.stringify(saved()))
+    // Today, which follows a save, lists what was logged.
+    return new Response(path === '/api/me' ? '{}' : '[]')
+  })
   open('/weekly-check-in', SESSION)
   const field = (name: string) => screen.findByRole<HTMLInputElement>('spinbutton', { name })
   return {
@@ -564,8 +586,14 @@ test.each([
   fireEvent.change(await weight(), { target: { value: weightText } })
   fireEvent.change(await waist(), { target: { value: waistText } })
   ;(await button('Save')).click()
-  await new Promise((resolve) => setTimeout(resolve))
   expect(puts()).toEqual([])
+
+  // A valid Save afterwards is the only request, so the refused one sent none.
+  fireEvent.change(await weight(), { target: { value: '83.7' } })
+  fireEvent.change(await waist(), { target: { value: '94' } })
+  ;(await button('Save')).click()
+  await waitFor(() => expect(puts()).toHaveLength(1))
+  expect(JSON.parse(String(puts()[0]?.[1].body))).toMatchObject({ weight_kg: 83.7, waist_cm: 94 })
 })
 
 test('a check-in with both measures skipped cannot be saved', async () => {

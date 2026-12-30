@@ -17,6 +17,13 @@ android {
     }
 }
 
+// AssetLinkTest reads the web app's half of the link, so a change to it must run the tests again.
+tasks.withType<Test>().configureEach {
+    inputs.file("../../web/frontend/public/.well-known/assetlinks.json")
+        .withPropertyName("assetLinks")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 dependencies {
     implementation("com.google.androidbrowserhelper:androidbrowserhelper:2.8.0")
     implementation("com.google.android.play:app-update:2.1.0")

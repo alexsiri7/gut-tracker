@@ -1,4 +1,4 @@
-"""One test per scenario of openspec/specs/food-logging/spec.md, and some of saving by hand."""
+"""Tests for scenarios of openspec/specs/food-logging/spec.md, and some of saving by hand."""
 
 import io
 import re

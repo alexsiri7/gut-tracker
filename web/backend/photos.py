@@ -39,9 +39,9 @@ def storage_status(refusal: httpx.Response) -> int:
 class Photos:
     """The caller's folder in storage, asked as the caller, so its policies decide."""
 
-    def __init__(self, supabase: httpx.AsyncClient, folder: str, token: str) -> None:
-        self.supabase = supabase
-        self.folder = folder
+    def __init__(self, request: Request, user: CurrentUser, token: AccessToken) -> None:
+        self.supabase: httpx.AsyncClient = request.app.state.supabase
+        self.folder = user.id
         self.headers = {"Authorization": f"Bearer {token}"}
 
     async def add(self, meal_id: UUID, jpeg: bytes) -> None:
@@ -128,8 +128,4 @@ class Photos:
             raise StorageUnavailable(repr(error)) from error
 
 
-def user_photos(request: Request, user: CurrentUser, token: AccessToken) -> Photos:
-    return Photos(request.app.state.supabase, user.id, token)
-
-
-MealPhotos = Annotated[Photos, Depends(user_photos)]
+MealPhotos = Annotated[Photos, Depends()]

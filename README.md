@@ -18,8 +18,8 @@ to the web app needs no app release and Google sign-in works. Google refuses it 
 
 ### Acceptance tests
 
-`android/acceptance/` has one test per scenario of `openspec/specs/android-app/spec.md`. They need
-a real phone, so CI only compiles them. To run them:
+`android/acceptance/` has tests for some of the scenarios of `openspec/specs/android-app/spec.md`,
+each named after its scenario. They need a real phone, so CI only compiles them. To run them:
 
 1. On a phone with Chrome, signed in to Google Play as an internal tester, install gut-tracker from
    Google Play. If it is already signed in, sign out in the app.
@@ -160,11 +160,11 @@ frontend and pass its `dist` to `create_app`, as `web/acceptance/conftest.py` do
 
 ### Acceptance tests
 
-`web/acceptance/` has one test per scenario of `chat-access`, `drink-logging`, `food-logging`,
+`web/acceptance/` has tests for scenarios of `chat-access`, `drink-logging`, `food-logging`,
 `gut-check`, `privacy`, `sleep` and `weekly-measures` in `openspec/specs/`, and one for "Short
-nights" (`suspects`). They use the built app from outside: in a browser as the phone, and over MCP as
-an assistant. A proxy (`stand_ins.py`) answers the backend's outgoing HTTPS in place of Google and the
-recognition service, so nothing real is called.
+nights" (`suspects`). Not every scenario has one. They use the built app from outside: in a browser
+as the phone, and over MCP as an assistant. A proxy (`stand_ins.py`) answers the backend's outgoing
+HTTPS in place of Google and the recognition service, so nothing real is called.
 
 With the local stack running and its variables set, as above:
 

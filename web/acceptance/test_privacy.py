@@ -1,4 +1,4 @@
-"""One test per scenario of openspec/specs/privacy/spec.md."""
+"""Tests for scenarios of openspec/specs/privacy/spec.md."""
 
 import base64
 import io

@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-/** One test per scenario of openspec/specs/android-app/spec.md. */
+/** Tests for scenarios of openspec/specs/android-app/spec.md. */
 @RunWith(AndroidJUnit4.class)
 public class AndroidAppTest {
 

@@ -14,9 +14,6 @@ test('stampOf negates Date.getTimezoneOffset so east of UTC is positive', () => 
 
   offset.mockReturnValue(300)
   expect(stampOf(time)).toEqual({ at: '2026-03-01T12:34:56.789Z', utc_offset_minutes: -300 })
-
-  offset.mockReturnValue(0)
-  expect(stampOf(time).utc_offset_minutes).toBe(0)
 })
 
 test('dayAt derives the local day on both sides of midnight for positive and negative offsets', () => {

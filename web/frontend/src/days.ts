@@ -25,7 +25,7 @@ export function daysBetween(from: string, to: string): number {
 
 /** An entry's UTC time and the phone's UTC offset then, in minutes east of UTC. */
 export function stampOf(time = new Date()): { at: string; utc_offset_minutes: number } {
-  return { at: time.toISOString(), utc_offset_minutes: -time.getTimezoneOffset() || 0 }
+  return { at: time.toISOString(), utc_offset_minutes: -time.getTimezoneOffset() }
 }
 
 /** The day the database derives from a time and its offset, as YYYY-MM-DD. */

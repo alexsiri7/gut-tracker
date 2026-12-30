@@ -2,6 +2,7 @@ import { AuthError, type AuthChangeEvent, type Session } from '@supabase/supabas
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { App, type Auth } from './App'
+import type { AskingAssistant } from './ApproveAssistant'
 import { type CheckIn, dayOfMarkedLoss } from './weeklyMeasures'
 
 const SESSION: Session = {
@@ -97,7 +98,7 @@ test('a sign-in that cannot start says why', async () => {
 
 test('signing in from the page an assistant opened comes back to it', async () => {
   const query = '?client_id=c&redirect_uri=r&code_challenge=x'
-  const asked = {
+  const asked: AskingAssistant = {
     name: 'Claude',
     returns_to: 'claude.example',
     return_address: 'https://claude.example/callback',
@@ -127,16 +128,13 @@ test('signing in from the page an assistant opened comes back to it', async () =
 })
 
 test('an approval that fails says so and can be repeated', async () => {
+  const asked: AskingAssistant = {
+    name: 'Claude',
+    returns_to: 'claude.example',
+    return_address: 'https://claude.example/callback',
+  }
   serverAnswers(async (_path, init) =>
-    init.method === 'POST'
-      ? new Response('{}', { status: 503 })
-      : new Response(
-          JSON.stringify({
-            name: 'Claude',
-            returns_to: 'claude.example',
-            return_address: 'https://claude.example/callback',
-          }),
-        ),
+    init.method === 'POST' ? new Response('{}', { status: 503 }) : new Response(JSON.stringify(asked)),
   )
   open('/approve-assistant?client_id=c', SESSION)
   ;(await button('Approve')).click()

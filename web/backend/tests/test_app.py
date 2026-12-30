@@ -17,8 +17,9 @@ from main import create_app
 
 BEARER = {"Authorization": "Bearer token"}
 JPEG = b"\xff\xd8\xff"
-# The frontend takes its type of /api/config from this file.
+# The frontend takes its types of /api/config and /api/assistants/request from these files.
 EXAMPLE_CONFIG = Path(__file__).parents[2] / "frontend/src/config.example.json"
+EXAMPLE_ASKING_ASSISTANT = Path(__file__).parents[2] / "frontend/src/askingAssistant.example.json"
 
 
 @pytest.fixture
@@ -443,12 +444,21 @@ def test_an_assistant_gets_its_code_only_at_a_safe_address(client_for, redirect,
             "evil.example",
             "https://evil.example/@assistant.example/callback",
         ),
+        ("http://localhost:8080/cb", "localhost", "http://localhost:8080/cb"),
+        ("http://[::1]:8080/cb", "[::1]", "http://[::1]:8080/cb"),
+        ("https://claude.example/cb?app=1", "claude.example", "https://claude.example/cb?app=1"),
+        (
+            "https://claude.ai@evil.example:8443/cb?app=1",
+            "evil.example",
+            "https://evil.example:8443/cb?app=1",
+        ),
         # Left as they are, these would lead to a page of the app itself.
         ("https:claude.example", "claude.example", "https://claude.example/"),
         ("https:/claude.example/cb", "claude.example", "https://claude.example/cb"),
     ],
 )
 def test_the_browser_goes_to_the_address_the_user_is_told(client_for, redirect, host, address):
+    example = json.loads(EXAMPLE_ASKING_ASSISTANT.read_text())
     with client_for(lambda _: account()) as c:
         client = c.post("/oauth/register", json={"client_name": "X", "redirect_uris": [redirect]})
         asked = {
@@ -457,9 +467,15 @@ def test_the_browser_goes_to_the_address_the_user_is_told(client_for, redirect, 
             "code_challenge": "c" * 43,
         }
         shown = c.get("/api/assistants/request", params=asked, headers=BEARER)
-        assert shown.json() == {"name": "X", "returns_to": host, "return_address": address}
+        shown_body = shown.json()
+        assert shown_body == {"name": "X", "returns_to": host, "return_address": address}
+        assert {k: type(v) for k, v in shown_body.items()} == {
+            k: type(v) for k, v in example.items()
+        }
         approved = c.post("/api/assistants", json=asked, headers=BEARER)
-        sent_to = approved.json()["redirect_to"].partition("?code=")[0]
+        separator = "&" if "?" in address else "?"
+        sent_to, found, _code = approved.json()["redirect_to"].partition(f"{separator}code=")
+        assert found
         assert sent_to.replace("claude.ai@", "") == address
         asked["redirect_uri"] = REDIRECT
         for refused in (

@@ -1,0 +1,5 @@
+{
+  "name": "X",
+  "returns_to": "claude.example",
+  "return_address": "https://claude.example/cb"
+}

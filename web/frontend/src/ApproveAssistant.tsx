@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Send } from './App'
+import type exampleAskingAssistant from './askingAssistant.example.json'
 
 /** The name is the assistant's own claim. Only the address is known to be true. */
-type AskingAssistant = { name: string; returns_to: string; return_address: string }
+export type AskingAssistant = typeof exampleAskingAssistant
 
 /** Where an assistant sends the user to ask for access. The query says who asks. */
 export function ApproveAssistant({ send }: { send: Send }) {

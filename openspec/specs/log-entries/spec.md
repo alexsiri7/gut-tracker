@@ -17,14 +17,14 @@ The app SHALL record each meal, drink, gut check and weekly check-in with its ti
 - **THEN** the meal stays on the same day
 
 ### Requirement: Report unconfirmed saves
-The app SHALL tell the user, on the screen where they changed the log, when the server does not confirm the change. For the form of a meal, gut check or weekly check-in it SHALL do so even if the user has left the form, as long as the app stays open. Saving the same meal again from its form MUST NOT log it twice.
+When the server does not confirm a change to the log while the screen where the user made it is still shown, the app SHALL tell the user there, unless the server refused the session, which returns to sign-in. For the form of a meal, gut check or weekly check-in it SHALL also do so if the user has left the form, as long as the app stays open and signed in. Saving the same meal again from its form MUST NOT log it twice.
 
 #### Scenario: Save not confirmed
-- **WHEN** the server does not confirm a save while its form is still shown
+- **WHEN** the server does not confirm a save, without refusing the session, while its form is still shown
 - **THEN** the form says so and keeps what the user entered
 
 #### Scenario: Form already left
-- **WHEN** the server does not confirm a save after the user has gone to another screen
+- **WHEN** the server does not confirm a form save, without refusing the session, after the user has gone to another screen
 - **THEN** that screen says so and asks the user to check the log
 
 #### Scenario: Meal saved again

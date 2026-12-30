@@ -13,7 +13,7 @@ The app MUST require sign-in, and SHALL show entries, photos, measurements and s
 - **THEN** no health data is shown
 
 ### Requirement: Only accounts the operator allows
-The app MUST let in only a signed-in user whose email address is confirmed and is on the operator's allowed list, as an address or as part of a whole domain, and MUST refuse an assistant whose owner does not meet this. It SHALL offer a refused user another account.
+For access through the app and its MCP server, the app MUST let in only a signed-in user whose email address is confirmed and is on the operator's allowed list, as an address or as part of a whole domain, and MUST refuse an assistant whose owner does not meet this. It SHALL offer a refused user another account.
 
 #### Scenario: Account not on the list
 - **WHEN** someone signs in with an address that is not on the allowed list
@@ -129,19 +129,19 @@ The app SHALL tell the browser not to store answers that hold health data, not t
 - **THEN** the app's answer tells the browser to refuse
 
 ### Requirement: Limit refused access checks
-The app SHALL limit access checks that do not let the caller in to 60 at once and one more each second after that, and SHALL answer further attempts with "too many requests". A user or assistant let in since the app last started MUST have a limit of its own, so that attempts by unknown callers do not lock it out.
+The app SHALL limit access checks that do not let the caller in to 60 at once and one more each second after that, and SHALL answer further attempts with "too many requests". A user or assistant let in since the app last started MUST have a limit of its own, so that attempts that do not name that user or assistant cannot lock it out.
 
 #### Scenario: Flood of unknown callers
-- **WHEN** callers with made-up credentials have used up the limit
-- **THEN** further unknown callers are told to slow down, and a user who was let in before still gets in
+- **WHEN** callers with made-up credentials that do not name an existing user or assistant have used up the limit
+- **THEN** further such callers are told to slow down, and a user who was let in before still gets in
 
 ### Requirement: Safe photo uploads
-The app SHALL re-encode a picked photo as a JPEG on the phone before uploading it. It MUST refuse an upload that is larger than 10 MB or does not start as a JPEG, and MUST remove location and all other metadata not needed to show the image before storing or showing an uploaded photo.
+The app SHALL re-encode a picked photo as a JPEG on the phone before uploading it. For uploads through the app, it MUST refuse any upload that is larger than 10 MB or does not start as a JPEG, and MUST remove location and all other metadata not needed to show the image before storing it; it MUST also remove that metadata before showing a stored photo through the app.
 
 #### Scenario: Photo with a location
-- **WHEN** an uploaded photo says where it was taken and which way up it is shown
+- **WHEN** a photo uploaded through the app says where it was taken and which way up it is shown
 - **THEN** it is stored without the location and is still shown the right way up
 
 #### Scenario: Upload refused
-- **WHEN** an upload is larger than 10 MB or does not start as a JPEG
+- **WHEN** an upload through the app is larger than 10 MB or does not start as a JPEG
 - **THEN** it is refused and not stored

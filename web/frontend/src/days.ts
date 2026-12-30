@@ -5,6 +5,14 @@ export function localDay(time: Date): string {
   return `${time.getFullYear()}-${month}-${date}`
 }
 
+/** The phone's local time as a datetime-local input holds it. */
+export function localMinute(iso: string): string {
+  const time = new Date(iso)
+  const hours = String(time.getHours()).padStart(2, '0')
+  const minutes = String(time.getMinutes()).padStart(2, '0')
+  return `${localDay(time)}T${hours}:${minutes}`
+}
+
 /** A time of day, worded for the phone. */
 export function clockText(time: string): string {
   return new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })

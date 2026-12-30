@@ -1,38 +1,21 @@
-import { type ChangeEvent, useCallback, useRef, useState } from 'react'
+import { type ChangeEvent, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import type { Send } from './App'
 import { clockText, dayText, localDay } from './days'
-import { getList } from './getList'
-import { gutCheckLines, type SavedGutCheck } from './GutCheck'
 import { MealPhoto } from './Meal'
-import {
-  accepted,
-  isUnchecked,
-  type Meal,
-  mealRequest,
-  RECOGNITION_TIMEOUT,
-  type SavedElsewhere,
-} from './mealModel'
+import { accepted, isUnchecked, mealRequest, type SavedElsewhere } from './mealModel'
 import { Sleep } from './Sleep'
-import { useLoadWhenShown } from './useLoadWhenShown'
+import {
+  countOf,
+  entriesNewestFirst,
+  type Kind,
+  latestDrink,
+  withoutDrink,
+} from './todayLog'
+import { useTodayLog } from './useTodayLog'
 import { GpSuggestion } from './WeeklyCheckIn'
-import { type CheckIn, checkInText, dayOfMarkedLoss, isDue } from './weeklyMeasures'
+import { dayOfMarkedLoss, isDue } from './weeklyMeasures'
 
-type Kind = 'coffee' | 'water'
-type Drink = { id: string; kind: Kind; had_at: string }
-/**
- * What was logged on one day, and the check-ins of every week, each kind newest first. A kind that
- * never loaded is undefined.
- */
-type Log = {
-  day: string
-  drinks?: Drink[]
-  gutChecks?: SavedGutCheck[]
-  checkIns?: CheckIn[]
-  meals?: Meal[]
-}
-
-const NAMES: Record<Kind, string> = { coffee: 'Coffee', water: 'Water' }
 const GLASS_LITRES = 0.25
 
 /** savesAway changes when an entry was saved elsewhere while this was on the screen. */
@@ -44,54 +27,9 @@ export function Today(props: {
   const { send, savesAway, onPhoto } = props
   const navigate = useNavigate()
   const savedElsewhere: SavedElsewhere | null = useLocation().state
-  const [log, setLog] = useState<Log>()
-  const [failed, setFailed] = useState({ drinks: false, meals: false, any: false })
+  const { log, failed, load } = useTodayLog(send, savesAway)
   const [changing, setChanging] = useState(false)
   const [unconfirmed, setUnconfirmed] = useState(false)
-  const latestLoad = useRef(0)
-  const newestLoad = useRef<Promise<void>>(undefined)
-
-  const loadOnce = useCallback(async () => {
-    const thisLoad = ++latestLoad.current
-    const day = localDay(new Date())
-    const [drinks, gutChecks, checkIns, meals] = await Promise.all([
-      getList<Drink>(send, `/api/drinks?day=${day}`),
-      getList<SavedGutCheck>(send, `/api/gut-checks?day=${day}`),
-      getList<CheckIn>(send, '/api/weekly-measures'),
-      getList<Meal>(send, `/api/meals?day=${day}`),
-    ])
-    if (thisLoad !== latestLoad.current) return newestLoad.current
-    setFailed({
-      drinks: !drinks,
-      meals: !meals,
-      any: !drinks || !gutChecks || !checkIns || !meals,
-    })
-    setLog((shown) => {
-      const kept = shown?.day === day ? shown : undefined
-      return {
-        day,
-        drinks: drinks ?? kept?.drinks,
-        gutChecks: gutChecks ?? kept?.gutChecks,
-        checkIns: checkIns ?? kept?.checkIns,
-        meals: meals ?? kept?.meals,
-      }
-    })
-  }, [send])
-
-  /** Ends when the newest load does, so that what is shown then includes what this one was for. */
-  const load = useCallback(() => (newestLoad.current = loadOnce()), [loadOnce])
-  useLoadWhenShown(load, savesAway)
-
-  /** Has the server fill in the meals that still await recognition, and shows the result. */
-  const finishRecognition = useCallback(async () => {
-    const response = await send('/api/meals/recognition', {
-      method: 'POST',
-      signal: AbortSignal.timeout(RECOGNITION_TIMEOUT),
-    })
-    const filledIn: string[] = response?.ok ? await response.json().catch(() => []) : []
-    if (filledIn.length > 0) await load()
-  }, [send, load])
-  useLoadWhenShown(finishRecognition, savesAway)
 
   async function change(path: string, init: RequestInit) {
     setChanging(true)
@@ -118,24 +56,18 @@ export function Today(props: {
   function undo(kind: Kind) {
     // Left open past midnight, the screen still shows drinks of a day that is over.
     if (log?.day !== localDay(new Date())) return void load()
-    const drink = log.drinks?.find((drink) => drink.kind === kind)
-    const meal = log.meals?.find((meal) => drinksIn(meal, kind) > 0)
-    if (meal && (!drink || Date.parse(meal.eaten_at) > Date.parse(drink.had_at))) {
-      void change(...mealRequest(withoutDrink(meal, kind)))
-    } else if (drink) void change(`/api/drinks/${drink.id}`, { method: 'DELETE' })
+    const latest = latestDrink(log, kind)
+    if (!latest) return
+    if (latest.type === 'meal') void change(...mealRequest(withoutDrink(latest.meal, kind)))
+    else void change(`/api/drinks/${latest.drink.id}`, { method: 'DELETE' })
   }
 
-  function count(kind: Kind) {
-    const tapped = log?.drinks?.filter((drink) => drink.kind === kind).length
-    if (tapped === undefined) return undefined
-    return (log?.meals ?? []).reduce((sum, meal) => sum + drinksIn(meal, kind), tapped)
-  }
-  const coffees = count('coffee')
-  const glasses = count('water')
+  const coffees = countOf(log, 'coffee')
+  const glasses = countOf(log, 'water')
   const disabled = !log?.drinks || failed.drinks || changing
   // After a failed load the log may lack the last change, so undo could remove the wrong drink.
   const undoDisabled = disabled || !log?.meals || failed.meals
-  const entries = log && newestFirst(log)
+  const entries = log && entriesNewestFirst(log)
   const checkInDue = log?.checkIns && isDue(log.checkIns, log.day)
 
   function pick(event: ChangeEvent<HTMLInputElement>) {
@@ -243,62 +175,4 @@ export function Today(props: {
       ))}
     </>
   )
-}
-
-function mealLines(meal: Meal): string[] {
-  const { foods, ingredients } = accepted(meal)
-  return [
-    foods.join(', '),
-    ingredients.join(', '),
-    ...meal.unconfirmed_ingredients.map((ingredient) => `${ingredient} (unconfirmed)`),
-    meal.portion ? `Portion: ${meal.portion}` : '',
-    meal.awaiting_recognition ? 'Foods not recognised yet' : '',
-    isUnchecked(meal) ? 'Not checked' : '',
-  ].filter(Boolean)
-}
-
-function drinksIn(meal: Meal, kind: Kind): number {
-  return kind === 'coffee' ? meal.coffees : meal.glasses_of_water
-}
-
-/** The meal with one such drink less. */
-function withoutDrink(meal: Meal, kind: Kind): Meal {
-  // The database counts the foods with this name, in any case.
-  const position = (foods: string[]) => foods.findIndex((food) => food.toLowerCase() === kind)
-  const list = position(meal.unchecked_foods) >= 0 ? 'unchecked_foods' : 'foods'
-  return {
-    ...meal,
-    [list]: meal[list].toSpliced(position(meal[list]), 1),
-    // Otherwise recognition would bring it back.
-    removed_items: meal.awaiting_recognition
-      ? [...meal.removed_items, NAMES[kind]]
-      : meal.removed_items,
-  }
-}
-
-type Entry = { id: string; time: string; lines: string[]; meal?: Meal }
-
-function newestFirst({ day, drinks = [], gutChecks = [], checkIns = [], meals = [] }: Log) {
-  const entries: Entry[] = [
-    ...drinks.map((drink) => ({ id: drink.id, time: drink.had_at, lines: [NAMES[drink.kind]] })),
-    ...gutChecks.map((check) => ({
-      id: check.id,
-      time: check.checked_at,
-      lines: gutCheckLines(check),
-    })),
-    ...checkIns
-      .filter((checkIn) => checkIn.day === day)
-      .map((checkIn) => ({
-        id: checkIn.week,
-        time: checkIn.measured_at,
-        lines: [checkInText(checkIn)],
-      })),
-    ...meals.map((meal) => ({
-      id: meal.id,
-      time: meal.eaten_at,
-      lines: mealLines(meal),
-      meal,
-    })),
-  ]
-  return entries.sort((a, b) => Date.parse(b.time) - Date.parse(a.time))
 }

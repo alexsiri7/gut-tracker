@@ -621,7 +621,7 @@ def test_the_export_for_chat_allows_at_most_a_leap_year_at_once(client_for, last
     def supabase(request: httpx.Request) -> httpx.Response:
         asked.append(request.url.path)
         if request.url.path == "/auth/v1/user":
-            return httpx.Response(200, json={"id": "1", "email": "a@example.com"})
+            return account()
         return httpx.Response(200, json=LOG if request.url.path.endswith("log_of_days") else [])
 
     days = {"first_day": "2026-01-01", "last_day": last_day}

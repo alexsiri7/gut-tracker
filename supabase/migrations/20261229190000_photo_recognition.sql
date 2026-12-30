@@ -18,7 +18,7 @@ declare
 begin
   -- First, since record_sleep locks this row before it stores nights: an import that is under way
   -- either ends before this and its nights are deleted below, or finds no row and stores nothing.
-  return query delete from gut_tracker.google_health where user_id = owner returning refresh_token;
+  return query select * from gut_tracker.disconnect_google_health();
   -- The hosted projects refuse a delete without a condition, so each names the owner.
   delete from gut_tracker.assistants where user_id = owner;
   delete from gut_tracker.photo_recognition where user_id = owner;

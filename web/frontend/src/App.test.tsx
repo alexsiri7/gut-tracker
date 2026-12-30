@@ -809,6 +809,10 @@ test('the export for chat allows 1 to 366 days at a time', async () => {
   expect(screen.queryByText('Export 1 to 366 days at a time.')).toBeNull()
 
   fireEvent.change(from, { target: { value: '2026-01-01' } })
+  fireEvent.change(to, { target: { value: '2026-01-01' } })
+  expect(exportButton.disabled).toBe(false)
+  expect(screen.queryByText('Export 1 to 366 days at a time.')).toBeNull()
+
   fireEvent.change(to, { target: { value: '2027-01-01' } })
   expect(exportButton.disabled).toBe(false)
   expect(screen.queryByText('Export 1 to 366 days at a time.')).toBeNull()

@@ -613,7 +613,8 @@ def test_the_export_for_chat_tells_what_is_not_known(client_for):
 
 
 @pytest.mark.parametrize(
-    ("last_day", "status"), [("2027-01-01", 200), ("2027-01-02", 422), ("2025-12-31", 422)]
+    ("last_day", "status"),
+    [("2026-01-01", 200), ("2027-01-01", 200), ("2027-01-02", 422), ("2025-12-31", 422)],
 )
 def test_the_export_for_chat_allows_at_most_a_leap_year_at_once(client_for, last_day, status):
     asked = []

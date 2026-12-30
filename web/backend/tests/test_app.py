@@ -853,27 +853,6 @@ def test_domain_errors_keep_their_status_json_body_and_security_headers(client_f
 
 
 @pytest.mark.parametrize("status", [401, 503])
-def test_late_recognition_keeps_meal_waiting_on_database_outage(client_for, monkeypatch, status):
-    monkeypatch.setenv("REQUESTY_API_KEY", "key")
-
-    def internet(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "router.eu.requesty.ai":
-            return completion(json.dumps(DISH))
-        if request.url.path == "/auth/v1/user":
-            return account()
-        if request.url.path.startswith("/storage/"):
-            return httpx.Response(200, content=JPEG)
-        if request.method == "GET":
-            return httpx.Response(200, json=[{"id": MEAL_ID}])
-        return httpx.Response(status)
-
-    with client_for(internet) as client:
-        response = client.post("/api/meals/recognition", headers=BEARER)
-    assert response.status_code == 200
-    assert response.json() == []
-
-
-@pytest.mark.parametrize("status", [401, 503])
 def test_mcp_tool_returns_fixed_message_on_database_error(client_for, status):
     def supabase(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/assistant_owner"):

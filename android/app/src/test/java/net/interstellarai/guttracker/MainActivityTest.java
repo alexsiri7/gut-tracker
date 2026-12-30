@@ -2,6 +2,7 @@ package net.interstellarai.guttracker;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -9,7 +10,9 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import com.google.androidbrowserhelper.trusted.LauncherActivity;
+import com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity;
 import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Test;
@@ -68,6 +71,14 @@ public class MainActivityTest {
         ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS);
 
         assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+    }
+
+    /** A phone throws at every opening if this is missing. Robolectric does not. */
+    @Test
+    public void theActivityThatTheLibrarySwitchesAsItOpensTheWebAppIsDeclared() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ComponentName manageData = new ComponentName(context, ManageDataLauncherActivity.class);
+        assertNotNull(context.getPackageManager().getActivityInfo(manageData, PackageManager.MATCH_DISABLED_COMPONENTS));
     }
 
     private static void installBrowser(Context context) {

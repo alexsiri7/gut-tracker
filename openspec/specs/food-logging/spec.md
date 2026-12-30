@@ -53,6 +53,17 @@ The app SHALL treat recognised foods as not yet checked until the user accepts o
 - **WHEN** the user accepts the unchecked foods of a saved meal without changes
 - **THEN** they are no longer marked as not yet checked
 
+### Requirement: Limit recognitions
+The app SHALL allow each user at most 200 recognitions in a UTC day, and run at most 8 at once for all users together. The day's count MAY start again when the app restarts. Beyond either limit the app MUST still let the user save the meal, and a saved meal that awaits recognition MUST keep waiting.
+
+#### Scenario: Daily limit reached
+- **WHEN** a user who has had 200 recognitions that UTC day photographs another meal
+- **THEN** the photo is not recognised, and the user can add foods by hand and save
+
+#### Scenario: Saved meal over the limit
+- **WHEN** a saved meal still awaits recognition and the user has reached the daily limit
+- **THEN** it keeps waiting, and is tried again when the user opens Today
+
 ### Requirement: Ask about hidden ingredients
 The app SHALL ask about likely trigger ingredients that a photo cannot show, such as onion or garlic in a sauce, and MUST NOT record them as present unless the user confirms them.
 

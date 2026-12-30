@@ -39,3 +39,21 @@ The app MUST label a suspect as having too few days until there are at least fiv
 #### Scenario: Two days only
 - **WHEN** cream appears on only two rated days
 - **THEN** it is labelled as having too few days
+
+### Requirement: Leave out unchecked food
+The app MUST leave a recognised food or ingredient out of suspects until the user accepts it. Coffee and water are the exception: they count as soon as they are recognised.
+
+#### Scenario: Unchecked onion
+- **WHEN** onion was recognised in a saved meal and the user has not accepted it
+- **THEN** that meal does not count as a day with onion
+
+#### Scenario: Unchecked coffee
+- **WHEN** a coffee was recognised in a saved meal and the user has not accepted it
+- **THEN** it counts towards the coffees of that day
+
+### Requirement: Rank suspects
+The app SHALL list suspects with enough days first, ordered by how much larger the share of bad days is with them than without them, largest first, and then those with too few days. The Suspects screen, the MCP server and the export for chat MUST use the same order.
+
+#### Scenario: Strongest first
+- **WHEN** onion has bad days on 5 of 7 days with it and 5 of 21 without, milk on 4 of 8 with it and 6 of 20 without, and cream has too few days
+- **THEN** onion is listed first, then milk, then cream

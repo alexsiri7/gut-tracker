@@ -192,6 +192,63 @@ test('photo recognition stays as it was and says so when the change fails', asyn
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('a saved photo recognition choice whose re-read fails recovers without reporting a save failure', async () => {
+  let enabled = true
+  let readFails = false
+  serverAnswers(async (path, init) => {
+    if (path === '/api/photo-recognition' && init.method === 'PUT') {
+      enabled = JSON.parse(String(init.body)).enabled
+      readFails = true
+      return new Response(null, { status: 204 })
+    }
+    if (path === '/api/photo-recognition') {
+      return readFails ? new Response(null, { status: 503 }) : new Response(JSON.stringify({ enabled }))
+    }
+    return new Response(path === '/api/assistants' ? '[]' : '{}')
+  })
+  open('/settings', SESSION)
+  ;(await button('Turn off photo recognition')).click()
+  await screen.findByText('Your choice about photo recognition could not be loaded.')
+  expect(screen.queryByRole('alert')).toBeNull()
+
+  readFails = false
+  ;(await button('Try again')).click()
+  await screen.findByText(/Photo recognition is off/)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a new meal whose recognition returns 409 says photo recognition is off', async () => {
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 100, height: 100, close: () => {} }))
+  const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:photo')
+  const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage: () => {},
+  } as unknown as CanvasRenderingContext2D)
+  const toBlob = vi
+    .spyOn(HTMLCanvasElement.prototype, 'toBlob')
+    .mockImplementation((callback) => callback(new Blob(['jpeg'], { type: 'image/jpeg' })))
+  try {
+    serverAnswers(async (path, init) => {
+      if (path === '/api/photo-recognition') return new Response(null, { status: 503 })
+      if (path === '/api/recognitions' && init.method === 'POST') {
+        return new Response(null, { status: 409 })
+      }
+      return new Response(path === '/api/me' ? '{}' : '[]')
+    })
+    open('/', SESSION)
+    const input = await screen.findByLabelText<HTMLInputElement>('Take photo')
+    fireEvent.change(input, {
+      target: { files: [new File(['jpeg'], 'meal.jpg', { type: 'image/jpeg' })] },
+    })
+    await screen.findByText('Photo recognition is off. Add foods by hand.')
+  } finally {
+    createObjectURL.mockRestore()
+    revokeObjectURL.mockRestore()
+    context.mockRestore()
+    toBlob.mockRestore()
+  }
+})
+
 test('a deletion the server does not confirm says so and can be repeated', async () => {
   // jsdom has no modal dialogs.
   HTMLDialogElement.prototype.showModal = function () {

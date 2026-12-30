@@ -66,10 +66,13 @@ export function NewMeal({ photo, ...props }: Props & { photo: File }) {
         body: jpeg,
         signal: AbortSignal.any([closed.signal, AbortSignal.timeout(RECOGNITION_TIMEOUT)]),
       })
-      const dish: Dish | 'failed' = response?.ok
-        ? await response.json().catch(() => 'failed')
-        : 'failed'
-      if (!closed.signal.aborted) setRecognition(dish)
+      const result: Recognition =
+        response?.status === 409
+          ? 'off'
+          : response?.ok
+            ? await response.json().catch(() => 'failed' as const)
+            : 'failed'
+      if (!closed.signal.aborted) setRecognition(result)
     }
     void recognise()
     return () => closed.abort()

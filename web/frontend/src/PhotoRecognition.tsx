@@ -20,6 +20,7 @@ export function PhotoRecognition({ send }: { send: Send }) {
   const [problem, setProblem] = useState<string>()
 
   const load = useCallback(async () => {
+    setProblem(undefined)
     const loaded = await getPhotoRecognition(send)
     setEnabled(loaded ?? 'failed')
     return loaded
@@ -38,7 +39,7 @@ export function PhotoRecognition({ send }: { send: Send }) {
       body: JSON.stringify({ enabled: next }),
     })
     const now = await load()
-    if (now !== next) {
+    if (now !== undefined && now !== next) {
       setProblem(`Photo recognition could not be turned ${next ? 'on' : 'off'}. Try again.`)
     }
     setSaving(false)

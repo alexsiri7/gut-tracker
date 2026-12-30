@@ -17,27 +17,39 @@ MEAL_ID = UUID("7c4c9d3e-0b51-4a4e-9a3f-5a5f0a7e3c11")
 
 
 class FakeDb:
-    def __init__(self, fail: Exception | None = None) -> None:
+    def __init__(self, fail: Exception | None = None, recognition_on: bool | None = None) -> None:
         self.fail = fail
+        self.recognition_on = recognition_on
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
 
     async def ask(self, method: str, table: str, **options: Any) -> httpx.Response | None:
         if self.fail is not None:
             raise self.fail
         if table == "photo_recognition":
-            # No stored choice, so recognition is on.
-            return httpx.Response(200, json=[])
+            rows = [] if self.recognition_on is None else [{"enabled": self.recognition_on}]
+            return httpx.Response(200, json=rows)
         self.calls.append((method, table, options))
         return None
 
 
 class FakePhotos:
-    def __init__(self, result: bytes | Exception = b"\xff\xd8\xff") -> None:
+    def __init__(
+        self,
+        result: bytes | Exception = b"\xff\xd8\xff",
+        started: asyncio.Event | None = None,
+        gate: asyncio.Event | None = None,
+    ) -> None:
         self.result = result
+        self.started = started
+        self.gate = gate
         self.read_names: list[str] = []
 
     async def read(self, name: str) -> bytes:
         self.read_names.append(name)
+        if self.started is not None:
+            self.started.set()
+        if self.gate is not None:
+            await self.gate.wait()
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -197,5 +209,42 @@ def test_second_start_joins_running_task() -> None:
         assert len(recognition.recognised) == 1
         assert len(db.calls) == 1
         assert running == {}
+
+    asyncio.run(run())
+
+
+def test_turning_recognition_off_during_photo_read_does_not_send_photo() -> None:
+    async def run() -> None:
+        running: dict[UUID, asyncio.Task[bool]] = {}
+        reading = asyncio.Event()
+        gate = asyncio.Event()
+        db = FakeDb()
+        photos = FakePhotos(started=reading, gate=gate)
+        recognition = FakeRecognition()
+        late = LateRecognition(running, "user-1", db, photos, recognition)
+
+        task = late.start(MEAL_ID)
+        await reading.wait()
+        db.recognition_on = False
+        gate.set()
+
+        assert await task is True
+        assert recognition.recognised == []
+        assert db.calls == [
+            (
+                "POST",
+                "rpc/record_recognition",
+                {
+                    "json": {
+                        "meal_id": str(MEAL_ID),
+                        "dish_name": None,
+                        "dish_portion": None,
+                        "dish_foods": [],
+                        "visible": [],
+                        "hidden": [],
+                    }
+                },
+            )
+        ]
 
     asyncio.run(run())

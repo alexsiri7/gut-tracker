@@ -1,7 +1,8 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import type { Send } from './App'
-import { dayText, localDay } from './days'
+import { dayText, localDay, stampOf } from './days'
 import { getList } from './getList'
+import { jsonRequest } from './jsonRequest'
 import { Trend } from './Trend'
 import { type OnSaveEndedAway, useSave } from './useSave'
 import {
@@ -89,17 +90,16 @@ function CheckInForm({ send, onSaveEndedAway, checkIns }: Props & { checkIns: Ch
   const { save, saving, unconfirmed } = useSave(onSaveEndedAway)
 
   async function put() {
-    const now = new Date()
-    const response = await send('/api/weekly-measures', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const { at: measured_at, utc_offset_minutes } = stampOf()
+    const response = await send(
+      '/api/weekly-measures',
+      jsonRequest('PUT', {
         weight_kg: weight === '' ? null : Number(weight),
         waist_cm: waist === '' ? null : Number(waist),
-        measured_at: now.toISOString(),
-        utc_offset_minutes: -now.getTimezoneOffset(),
+        measured_at,
+        utc_offset_minutes,
       }),
-    })
+    )
     return response?.ok ?? false
   }
 

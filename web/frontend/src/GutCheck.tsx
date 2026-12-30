@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, Route, Routes } from 'react-router'
 import type { Send } from './App'
 import { Choices } from './Choices'
+import { stampOf } from './days'
 import {
   RATINGS,
   SEVERITIES,
@@ -10,6 +11,7 @@ import {
   SYMPTOMS,
   UNANSWERED,
 } from './gutCheckModel'
+import { jsonRequest } from './jsonRequest'
 import { type OnSaveEndedAway, useSave } from './useSave'
 import { capitalised } from './weeklyMeasures'
 
@@ -19,16 +21,11 @@ export function GutCheck(props: { send: Send; onSaveEndedAway: OnSaveEndedAway }
   const { save, saving, unconfirmed } = useSave(props.onSaveEndedAway)
 
   async function post() {
-    const now = new Date()
-    const response = await props.send('/api/gut-checks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...answers,
-        checked_at: now.toISOString(),
-        utc_offset_minutes: -now.getTimezoneOffset(),
-      }),
-    })
+    const { at: checked_at, utc_offset_minutes } = stampOf()
+    const response = await props.send(
+      '/api/gut-checks',
+      jsonRequest('POST', { ...answers, checked_at, utc_offset_minutes }),
+    )
     return response?.ok ?? false
   }
 

@@ -1,7 +1,8 @@
 import { type ChangeEvent, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import type { Send } from './App'
-import { clockText, dayText, localDay } from './days'
+import { clockText, dayText, localDay, stampOf } from './days'
+import { jsonRequest } from './jsonRequest'
 import { MealPhoto } from './Meal'
 import { accepted, isUnchecked, mealRequest, type SavedElsewhere } from './mealModel'
 import { Sleep } from './Sleep'
@@ -41,16 +42,8 @@ export function Today(props: {
   }
 
   function add(kind: Kind) {
-    const now = new Date()
-    void change('/api/drinks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kind,
-        had_at: now.toISOString(),
-        utc_offset_minutes: -now.getTimezoneOffset(),
-      }),
-    })
+    const { at: had_at, utc_offset_minutes } = stampOf()
+    void change('/api/drinks', jsonRequest('POST', { kind, had_at, utc_offset_minutes }))
   }
 
   function undo(kind: Kind) {

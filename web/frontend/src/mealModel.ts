@@ -1,4 +1,5 @@
-import { localMinute } from './days'
+import { localMinute, stampOf } from './days'
+import { jsonRequest } from './jsonRequest'
 
 export type Portion = 'small' | 'medium' | 'large'
 
@@ -73,12 +74,7 @@ export function isUnchecked(meal: Meal): boolean {
 
 /** The request that replaces a saved meal with this one. */
 export function mealRequest({ id, coffees: _, glasses_of_water: __, ...details }: Meal) {
-  const init: RequestInit = {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(details satisfies MealDetails),
-  }
-  return [`/api/meals/${id}`, init] as const
+  return [`/api/meals/${id}`, jsonRequest('PUT', details satisfies MealDetails)] as const
 }
 
 /** What a photo shows, as the server recognised it. */
@@ -103,7 +99,8 @@ export type MealDraft = {
 }
 
 function eatenAt(time: Date): Pick<Meal, 'eaten_at' | 'utc_offset_minutes'> {
-  return { eaten_at: time.toISOString(), utc_offset_minutes: -time.getTimezoneOffset() }
+  const { at: eaten_at, utc_offset_minutes } = stampOf(time)
+  return { eaten_at, utc_offset_minutes }
 }
 
 export function emptyMeal(now = new Date()): Meal {

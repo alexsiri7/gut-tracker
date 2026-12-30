@@ -2,7 +2,7 @@ import { type FormEvent, useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import type { Send } from './App'
 import { Choices } from './Choices'
-import { localDay } from './days'
+import { dayAt, localDay } from './days'
 import {
   detailsToSave,
   type Dish,
@@ -388,9 +388,4 @@ function statusText(meal: Meal, recognition?: Recognition): string {
   if (recognition?.foods.length === 0) return 'No food was recognised. Add foods by hand.'
   if (meal.awaiting_recognition) return 'Foods will be filled in later.'
   return isUnchecked(meal) ? 'Not checked yet. Saving accepts these.' : ''
-}
-
-/** The day the database derives from a time and its offset, as YYYY-MM-DD. */
-function dayAt(iso: string, utcOffsetMinutes: number): string {
-  return new Date(Date.parse(iso) + utcOffsetMinutes * 60_000).toISOString().slice(0, 10)
 }

@@ -23,6 +23,16 @@ export function daysBetween(from: string, to: string): number {
   return (Date.parse(to) - Date.parse(from)) / 86_400_000
 }
 
+/** An entry's UTC time and the phone's UTC offset then, in minutes east of UTC. */
+export function stampOf(time = new Date()): { at: string; utc_offset_minutes: number } {
+  return { at: time.toISOString(), utc_offset_minutes: -time.getTimezoneOffset() || 0 }
+}
+
+/** The day the database derives from a time and its offset, as YYYY-MM-DD. */
+export function dayAt(iso: string, utcOffsetMinutes: number): string {
+  return new Date(Date.parse(iso) + utcOffsetMinutes * 60_000).toISOString().slice(0, 10)
+}
+
 /** Words a YYYY-MM-DD in the phone's language. */
 export function dayText(day: string, options: Intl.DateTimeFormatOptions): string {
   return new Date(day).toLocaleDateString([], { ...options, timeZone: 'UTC' })

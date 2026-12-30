@@ -80,7 +80,10 @@ address. Postgres and storage policies enforce that, not the backend, so:
   waiting.
 - A user can turn recognition off, stored in `gut_tracker.photo_recognition` (no row means on).
   Anything that sends a photo must ask `recognition_is_on` in `web/backend/late_recognition.py`
-  directly before it does. A waiting meal is then settled unrecognised.
+  directly before it does. A waiting meal tried there while recognition is off (one of the five
+  newest per opening, and only when a recognition turn is available) is then settled
+  unrecognised; any other waiting meal keeps waiting and can still be sent if recognition is turned
+  back on.
 - A meal saved before its photo was recognised has `awaiting_recognition`. The backend
   (`web/backend/late_recognition.py`) fills it in after the save, with the user's token. If that
   fails, it tries again when the user opens Today.

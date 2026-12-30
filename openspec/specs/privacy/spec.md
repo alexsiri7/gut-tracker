@@ -31,7 +31,7 @@ The app SHALL tell the user, before they pick a photo, that food photos go to an
 - **THEN** the photo is not sent to the service
 
 #### Scenario: Turned off while a meal waits
-- **WHEN** the user turns recognition off while a saved meal still awaits it, and opens the log
+- **WHEN** the user turns recognition off while a saved meal still awaits it, and opens the log while it is among the five newest waiting meals and a recognition turn is available
 - **THEN** its photo is not sent, the meal no longer waits, and turning recognition on again does not send it
 
 ### Requirement: Assistant access by consent

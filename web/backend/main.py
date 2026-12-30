@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import os
-import re
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -27,12 +26,14 @@ import full_export
 import sleep_import
 import suspects
 from assistants import AccessRequest
-from auth import AccessToken, CurrentUser, User, current_user
-from database import Database, DatabaseError, DatabaseUnavailable, Db, SessionRefused
+from auth import CurrentUser, User, current_user
+from database import Database, DatabaseUnavailable, Db, SessionRefused
 from google_health import ConsentRefused, Google, GoogleHealth, GoogleUnavailable
 from jpeg import NotJpeg, only_image
+from late_recognition import LATE_SECONDS, MOST_LATE_MEALS, Late
 from limits import Checks, TooManyRefusals
 from log_model import as_log
+from photos import MealPhotos, PhotoMissing, StorageUnavailable, photo_name
 from recognition import (
     TIMEOUT_SECONDS,
     Dish,
@@ -48,8 +49,6 @@ from suspects import Suspect
 logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).parent
-BUCKET = "gut-tracker-photos"
-PHOTOS_AT_ONCE = 1000
 # Bodies are held in memory, and some are read before sign-in is checked, so every route has a
 # limit.
 MOST_BYTES = 256 * 1024
@@ -210,193 +209,10 @@ MEAL_COLUMNS = ",".join(Meal.model_fields)
 
 
 async def jpeg_body(request: Request) -> bytes:
-    try:
-        return await asyncio.to_thread(only_image, await request.body())
-    except NotJpeg:
-        raise HTTPException(415) from None
+    return await asyncio.to_thread(only_image, await request.body())
 
 
 JpegBody = Annotated[bytes, Depends(jpeg_body)]
-
-
-PHOTO_NAME = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg")
-
-
-def photo_name(meal_id: UUID) -> str:
-    return f"{meal_id}.jpg"
-
-
-class Photos:
-    """The caller's folder in storage, asked as the caller, so its policies decide."""
-
-    def __init__(self, request: Request, user: CurrentUser, token: AccessToken) -> None:
-        self.supabase: httpx.AsyncClient = request.app.state.supabase
-        self.folder = user.id
-        self.headers = {"Authorization": f"Bearer {token}"}
-
-    async def add(self, meal_id: UUID, jpeg: bytes) -> None:
-        """Adding it again keeps the first, so that a save can be repeated."""
-        response = await self._ask(
-            "POST",
-            f"{BUCKET}/{self.folder}/{photo_name(meal_id)}",
-            headers={"Content-Type": "image/jpeg"},
-            content=jpeg,
-        )
-        if not response.is_success and storage_status(response) != 409:
-            raise HTTPException(503)
-
-    async def _get(self, name: str) -> bytes:
-        response = await self._ask("GET", f"{BUCKET}/{self.folder}/{name}")
-        if not response.is_success:
-            raise HTTPException(404 if storage_status(response) == 404 else 503)
-        return response.content
-
-    async def read(self, name: str) -> bytes:
-        try:
-            return await asyncio.to_thread(only_image, await self._get(name))
-        except NotJpeg:
-            raise HTTPException(415) from None
-
-    async def read_for_export(self, name: str) -> bytes:
-        content = await self._get(name)
-        try:
-            return await asyncio.to_thread(only_image, content)
-        except NotJpeg:
-            return content
-
-    async def names(self) -> list[str]:
-        """Every app-written photo name in the folder, also of one whose meal was never saved."""
-        names: list[str] = []
-        offset = 0
-        while page := await self._page(offset):
-            offset += len(page)
-            names.extend(
-                entry["name"]
-                for entry in page
-                if entry.get("id") and PHOTO_NAME.fullmatch(entry["name"])
-            )
-        return names
-
-    async def delete_all(self) -> None:
-        while page := await self._page(0):
-            response = await self._ask(
-                "DELETE",
-                BUCKET,
-                json={"prefixes": [f"{self.folder}/{entry['name']}" for entry in page]},
-                timeout=60,
-            )
-            # Storage lists what it deleted. If that is nothing, asking again would never end.
-            if not response.is_success or not response.json():
-                raise HTTPException(503)
-
-    async def _page(self, offset: int) -> list[dict[str, Any]]:
-        response = await self._ask(
-            "POST",
-            f"list/{BUCKET}",
-            json={
-                "prefix": self.folder,
-                "limit": PHOTOS_AT_ONCE,
-                "offset": offset,
-                "sortBy": {"column": "name", "order": "asc"},
-            },
-        )
-        if not response.is_success:
-            raise HTTPException(503)
-        return response.json()
-
-    async def _ask(
-        self, method: str, path: str, headers: dict[str, str] | None = None, **options: Any
-    ) -> httpx.Response:
-        try:
-            return await self.supabase.request(
-                method,
-                f"/storage/v1/object/{path}",
-                headers={**(headers or {}), **self.headers},
-                **options,
-            )
-        except httpx.RequestError as error:
-            raise HTTPException(503) from error
-
-
-def storage_status(refusal: httpx.Response) -> int:
-    """Storage answers most refusals with 400 and gives the real status in the body."""
-    try:
-        return int(refusal.json()["statusCode"])
-    except (ValueError, KeyError):
-        return refusal.status_code
-
-
-MealPhotos = Annotated[Photos, Depends()]
-
-
-class LateRecognition:
-    """Fills in meals that were saved before their photo was recognised.
-
-    It goes on after the request that started it. A meal it cannot fill in now keeps waiting, and
-    the phone asks again when it opens Today.
-    """
-
-    def __init__(
-        self,
-        request: Request,
-        user: CurrentUser,
-        db: Db,
-        photos: MealPhotos,
-        recognition: PhotoRecognition,
-    ) -> None:
-        self.running: dict[UUID, asyncio.Task[bool]] = request.app.state.recognising
-        self.user = user
-        self.db = db
-        self.photos = photos
-        self.recognition = recognition
-
-    def start(self, meal_id: UUID) -> asyncio.Task[bool]:
-        """Joins the task of a meal that is already being recognised."""
-        if meal_id not in self.running:
-            task = asyncio.create_task(self._fill_in(meal_id))
-            self.running[meal_id] = task
-            task.add_done_callback(lambda _: self.running.pop(meal_id))
-        return self.running[meal_id]
-
-    async def _fill_in(self, meal_id: UUID) -> bool:
-        """Whether the meal no longer waits."""
-        try:
-            dish = await self._dish(meal_id)
-            await self.db.ask(
-                "POST",
-                "rpc/record_recognition",
-                json={
-                    "meal_id": str(meal_id),
-                    "dish_name": dish.name,
-                    "dish_portion": dish.portion,
-                    "dish_foods": dish.foods,
-                    "visible": dish.visible_ingredients,
-                    "hidden": dish.hidden_ingredients,
-                },
-            )
-        except (Unavailable, DatabaseError, HTTPException) as error:
-            logger.warning("A saved meal still awaits recognition: %r", error)
-            return False
-        return True
-
-    async def _dish(self, meal_id: UUID) -> Dish:
-        """An empty one if this photo can never be recognised, so that it is not tried forever."""
-        try:
-            # Before the photo is read, so that waiting meals hold none in memory.
-            async with self.recognition.turn(self.user.id):
-                return await self.recognition.recognise(await self.photos.read(photo_name(meal_id)))
-        except Unusable:
-            return Dish()
-        except HTTPException as error:
-            if error.status_code in (404, 415):
-                return Dish()
-            raise
-
-
-Late = Annotated[LateRecognition, Depends()]
-# How many waiting meals one request takes on, and how long it waits for them.
-MOST_LATE_MEALS = 5
-LATE_SECONDS = 50
 
 
 @signed_in.post("/recognitions", max_body_size=MOST_PHOTO_BYTES)
@@ -723,6 +539,9 @@ def create_app(
         return handle
 
     for error, status in {
+        PhotoMissing: 404,
+        NotJpeg: 415,
+        StorageUnavailable: 503,
         SessionRefused: 401,
         TooManyRefusals: 429,
         ConsentRefused: 502,

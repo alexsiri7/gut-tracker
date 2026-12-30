@@ -17,7 +17,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from jpeg import NotJpeg, only_image
-from main import create_app, photo_name
+from main import create_app
+from photos import photo_name
 
 BEARER = {"Authorization": "Bearer token"}
 JPEG = b"\xff\xd8\xff"
@@ -631,7 +632,7 @@ def test_an_export_without_all_photos_does_not_arrive_as_complete(client_for):
 
 
 def test_an_export_keeps_only_app_written_photos_across_pages(client_for, monkeypatch):
-    monkeypatch.setattr("main.PHOTOS_AT_ONCE", 2)
+    monkeypatch.setattr("photos.PHOTOS_AT_ONCE", 2)
     first_photo = photo_name(UUID(MEAL_ID))
     second_photo = "11111111-1111-4111-8111-111111111111.jpg"
     folder_like = "22222222-2222-4222-8222-222222222222.jpg"
@@ -1147,6 +1148,31 @@ def test_a_browser_does_not_guess_what_a_photo_is(recognising):
     with recognising(completion(None)) as (client, _):
         response = client.get(PHOTO, headers=BEARER)
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize(
+    ("storage", "status", "detail"),
+    [
+        (httpx.Response(400, json={"statusCode": "404"}), 404, "Not Found"),
+        (httpx.Response(200, content=b"not-a-jpeg"), 415, "Unsupported Media Type"),
+        (httpx.Response(500), 503, "Service Unavailable"),
+        (None, 503, "Service Unavailable"),
+    ],
+)
+def test_photo_read_maps_storage_errors_without_changing_status_or_body(
+    client_for, storage, status, detail
+):
+    def supabase(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/v1/user":
+            return account()
+        if storage is None:
+            raise httpx.ConnectError("down", request=request)
+        return storage
+
+    with client_for(supabase) as client:
+        response = client.get(PHOTO, headers=BEARER)
+    assert response.status_code == status
+    assert response.json() == {"detail": detail}
 
 
 def test_a_user_gets_a_number_of_recognitions_a_day(client_for, monkeypatch):

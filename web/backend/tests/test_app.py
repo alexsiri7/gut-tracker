@@ -5,7 +5,7 @@ import struct
 from base64 import b64decode, urlsafe_b64encode
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -1064,6 +1064,14 @@ def test_a_browser_does_not_guess_what_a_photo_is(recognising):
 
 
 def test_a_user_gets_a_number_of_recognitions_a_day(client_for, monkeypatch):
+    now = datetime(2026, 1, 1, 23, 59, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr("recognition.datetime", Clock)
     monkeypatch.setenv("REQUESTY_API_KEY", "key")
     monkeypatch.setattr("recognition.CALLS_A_DAY", 2)
     asked = []
@@ -1096,7 +1104,7 @@ def test_a_user_gets_a_number_of_recognitions_a_day(client_for, monkeypatch):
         assert settled("1") == []
         assert len(asked) == 2
         assert recognise("2") == 200
-        client.app.state.recognition.day -= timedelta(days=1)
+        now += timedelta(minutes=1)
         assert settled("1") == [MEAL_ID]
 
 

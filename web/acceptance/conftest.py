@@ -24,12 +24,13 @@ WEB = Path(__file__).parents[1]
 BACKEND = WEB / "backend"
 FRONTEND = WEB / "frontend/dist"
 START_APP = """
+import socket
 import sys
 from pathlib import Path
-from zoneinfo import ZoneInfo
 import uvicorn
 from main import create_app
-uvicorn.run(create_app(Path(sys.argv[1])), port=int(sys.argv[2]), log_level="warning")
+server = uvicorn.Server(uvicorn.Config(create_app(Path(sys.argv[1])), log_level="warning"))
+server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
 """
 
 expect.set_options(timeout=5_000)
@@ -74,9 +75,6 @@ def address(all_internet: Internet) -> Iterator[str]:
     """The app, as its image runs it. What it needs to know of outside services goes in here."""
     if not FRONTEND.is_dir():
         pytest.exit("Build the frontend first: npm run build in web/frontend", returncode=1)
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
     environment = {
         **os.environ,
         "SUPABASE_URL": os.environ["API_URL"],
@@ -88,18 +86,27 @@ def address(all_internet: Internet) -> Iterator[str]:
         "HTTPS_PROXY": all_internet.address,
         "SSL_CERT_FILE": str(all_internet.certificate),
     }
-    app = subprocess.Popen(
-        [BACKEND / ".venv/bin/python", "-c", START_APP, FRONTEND, str(port)],
-        cwd=BACKEND,
-        env=environment,
-    )
+    # The app inherits the socket, so no other worker can take the port in between.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        app = subprocess.Popen(
+            [BACKEND / ".venv/bin/python", "-c", START_APP, FRONTEND, str(listener.fileno())],
+            cwd=BACKEND,
+            env=environment,
+            pass_fds=[listener.fileno()],
+        )
     address = f"http://127.0.0.1:{port}"
     try:
         wait_until_up(app, address)
         yield address
     finally:
         app.terminate()
-        app.wait()
+        try:
+            app.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            app.kill()
+            app.wait()
 
 
 def wait_until_up(app: subprocess.Popen, address: str) -> None:

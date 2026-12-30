@@ -212,6 +212,14 @@ class Phone:
         """The line of a measure, whose label lists its dates and values."""
         return self.page.get_by_role("img", name=measure)
 
+    def trend_date(self, day: date) -> str:
+        """A date as this browser words it: Python and browsers shorten September differently."""
+        return self.page.evaluate(
+            "day => new Date(day).toLocaleDateString('en-GB',"
+            " {day: 'numeric', month: 'short', timeZone: 'UTC'})",
+            day.isoformat(),
+        )
+
     @property
     def gp_suggestion(self) -> Locator:
         return self.page.get_by_text("contact a GP")

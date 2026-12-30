@@ -49,7 +49,7 @@ def test_trend_viewed(phone):
         phone.record_measures(weight=f"{80 + weeks_ago}.5", waist=f"{90 + weeks_ago}")
 
     phone.open_check_in()
-    dates = [f"{day(7 * weeks_ago):%-d %b}" for weeks_ago in weeks][1:]
+    dates = [phone.trend_date(day(7 * weeks_ago)) for weeks_ago in weeks][1:]
     weights = ["85.5", "84.5", "83.5", "82.5", "81.5", "80.5"]
     waists = ["95", "94", "93", "92", "91", "90"]
     for measure, unit, values in (("Weight", "kg", weights), ("Waist", "cm", waists)):

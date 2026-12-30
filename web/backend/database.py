@@ -2,7 +2,7 @@ import logging
 from typing import Annotated, Any
 
 import httpx
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Request
 
 from auth import AccessToken
 
@@ -11,6 +11,14 @@ logger = logging.getLogger(__name__)
 # The Supabase projects are shared with other apps. This one's tables are here.
 SCHEMA = "gut_tracker"
 IN_SCHEMA = {"Accept-Profile": SCHEMA, "Content-Profile": SCHEMA}
+
+
+class SessionRefused(Exception):
+    """Supabase refused the caller's session token."""
+
+
+class DatabaseUnavailable(Exception):
+    """Supabase could not be reached or did not succeed."""
 
 
 class Database:
@@ -50,9 +58,9 @@ async def ask_supabase(
         response = await supabase.request(method, f"/rest/v1/{path}", **options)
     except httpx.RequestError as error:
         logger.warning("Supabase did not answer %s %s: %r", method, path, error)
-        raise HTTPException(503) from error
+        raise DatabaseUnavailable from error
     if response.status_code == 401:
-        raise HTTPException(401)
+        raise SessionRefused
     if not response.is_success:
         # Not the body or what was sent, which can hold health data or an assistant's token.
         logger.warning(
@@ -62,5 +70,5 @@ async def ask_supabase(
             path,
             response.headers.get("Proxy-Status"),
         )
-        raise HTTPException(503)
+        raise DatabaseUnavailable
     return response

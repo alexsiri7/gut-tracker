@@ -3,7 +3,6 @@
 from datetime import date
 from typing import Annotated, Any
 
-from fastapi import HTTPException
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
@@ -12,7 +11,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 import suspects
-from database import call_without_user
+from database import DatabaseUnavailable, SessionRefused, call_without_user
 from log_model import Log, as_log
 
 MOST_DAYS = 366
@@ -61,7 +60,7 @@ async def ask(context: Context, function: str, **options: Any) -> Any:
     arguments = {"token": request.state.assistant_token, **options.pop("arguments", {})}
     try:
         return await call_without_user(request.app.state.supabase, function, arguments, **options)
-    except HTTPException as error:
+    except (DatabaseUnavailable, SessionRefused) as error:
         raise ToolError("The log cannot be read right now. Try again later.") from error
 
 

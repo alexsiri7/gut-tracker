@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
@@ -13,6 +13,7 @@ from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from fastapi.exception_handlers import http_exception_handler
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 from starlette.responses import PlainTextResponse, Response, StreamingResponse
@@ -23,13 +24,14 @@ from starlette.types import Scope
 import assistants
 import chat_export
 import full_export
+import sleep_import
 import suspects
 from assistants import AccessRequest
 from auth import AccessToken, CurrentUser, User, current_user
-from database import Database, Db
-from google_health import AccessRefused, Google, GoogleHealth, Tokens
+from database import Database, DatabaseUnavailable, Db, SessionRefused
+from google_health import ConsentRefused, Google, GoogleHealth, GoogleUnavailable
 from jpeg import NotJpeg, only_image
-from limits import Checks
+from limits import Checks, TooManyRefusals
 from log_model import as_log
 from recognition import (
     TIMEOUT_SECONDS,
@@ -372,7 +374,7 @@ class LateRecognition:
                     "hidden": dish.hidden_ingredients,
                 },
             )
-        except (Unavailable, HTTPException) as error:
+        except (Unavailable, DatabaseUnavailable, SessionRefused, HTTPException) as error:
             logger.warning("A saved meal still awaits recognition: %r", error)
             return False
         return True
@@ -513,28 +515,7 @@ async def connect_google_health(consent: Consent, db: Db, google: Google) -> Non
     if not google.is_set_up:
         raise HTTPException(503)
     tokens = await google.exchange_code(consent.code, consent.redirect_uri)
-    await db.ask(
-        "POST",
-        "google_health",
-        headers={"Prefer": "resolution=merge-duplicates"},
-        json={"refresh_token": tokens.refresh, "refused": False},
-    )
-    try:
-        await import_sleep(tokens, db, google)
-    except (httpx.HTTPError, HTTPException) as error:
-        # The user is connected all the same, and the hourly refresh tries again.
-        logger.warning("The first sleep import failed: %r", error)
-
-
-async def import_sleep(tokens: Tokens, db: Database, google: GoogleHealth) -> None:
-    start = (await db.ask("POST", "rpc/sleep_import_start", json={})).json()
-    if start is None:
-        return
-    try:
-        points = await google.sleep_since(tokens.access, date.fromisoformat(start))
-    except AccessRefused:
-        points = None
-    await db.ask("POST", "rpc/record_sleep", json={"token": tokens.refresh, "data_points": points})
+    await sleep_import.connect(tokens, db, google)
 
 
 @signed_in.delete("/google-health", status_code=204)
@@ -734,6 +715,21 @@ def create_app(
         max_body_size=MOST_BYTES,
     )
     app.add_middleware(ResponseHeaders, supabase_url=supabase_url)
+
+    def map_status(status: int) -> Callable[[Request, Exception], Awaitable[Response]]:
+        async def handle(request: Request, _: Exception) -> Response:
+            return await http_exception_handler(request, HTTPException(status))
+
+        return handle
+
+    for error, status in {
+        SessionRefused: 401,
+        TooManyRefusals: 429,
+        ConsentRefused: 502,
+        DatabaseUnavailable: 503,
+        GoogleUnavailable: 503,
+    }.items():
+        app.add_exception_handler(error, map_status(status))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

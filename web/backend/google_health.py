@@ -7,7 +7,7 @@ from datetime import date
 from typing import Annotated, Any
 
 import httpx
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Request
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +44,14 @@ class AccessRefused(Exception):
     """Google no longer lets the app read this user's sleep."""
 
 
+class ConsentRefused(Exception):
+    """Google refused the user's consent code or gave no refresh token."""
+
+
+class GoogleUnavailable(Exception):
+    """Google could not be reached or did not answer cleanly."""
+
+
 @dataclass
 class Tokens:
     access: str
@@ -74,14 +82,14 @@ class GoogleHealth:
                 },
             )
         except httpx.RequestError as error:
-            raise HTTPException(503) from error
+            raise GoogleUnavailable(repr(error)) from error
         if not response.is_success:
             logger.warning("Google answered %s to a consent code", response.status_code)
-            raise HTTPException(502)
+            raise ConsentRefused
         tokens = response.json()
         if "refresh_token" not in tokens:
             logger.warning("Google gave no refresh token for a consent code")
-            raise HTTPException(502)
+            raise ConsentRefused
         return Tokens(access=tokens["access_token"], refresh=tokens["refresh_token"])
 
     async def sleep_since(self, access_token: str, start: date) -> list[dict[str, Any]]:
@@ -90,15 +98,18 @@ class GoogleHealth:
         headers = {"Authorization": f"Bearer {access_token}"}
         points: list[dict[str, Any]] = []
         while True:
-            response = await self.client.get(SLEEP, params=query, headers=headers)
-            if response.status_code in (401, 403):
-                codes = _error_codes(response)
-                detail = f" ({', '.join(codes)})" if codes else ""
-                logger.warning(
-                    "Google refused access to sleep with %s%s", response.status_code, detail
-                )
-                raise AccessRefused
-            page = response.raise_for_status().json()
+            try:
+                response = await self.client.get(SLEEP, params=query, headers=headers)
+                if response.status_code in (401, 403):
+                    codes = _error_codes(response)
+                    detail = f" ({', '.join(codes)})" if codes else ""
+                    logger.warning(
+                        "Google refused access to sleep with %s%s", response.status_code, detail
+                    )
+                    raise AccessRefused
+                page = response.raise_for_status().json()
+            except httpx.HTTPError as error:
+                raise GoogleUnavailable(repr(error)) from error
             points += page.get("dataPoints", [])
             if not page.get("nextPageToken"):
                 return points

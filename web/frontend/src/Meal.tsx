@@ -4,25 +4,25 @@ import type { Send } from './App'
 import { Choices } from './Choices'
 import { localDay } from './days'
 import {
-  accepted,
+  detailsToSave,
+  type Dish,
+  draftOf,
+  emptyMeal,
   isUnchecked,
   type Meal,
   type MealDetails,
+  type MealDraft,
   mealRequest,
   MOST_ITEMS,
-  newItems,
   type Portion,
+  questionsOf,
   RECOGNITION_TIMEOUT,
   type SavedElsewhere,
+  withDish,
   withItem,
 } from './mealModel'
 import { type OnSaveEndedAway, useSave } from './useSave'
 
-/** What a photo shows, as the server recognised it. */
-type Dish = Pick<Meal, 'name' | 'portion' | 'foods'> & {
-  visible_ingredients: string[]
-  hidden_ingredients: string[]
-}
 type Recognition = Dish | 'running' | 'failed'
 
 const LONGEST_EDGE = 1600
@@ -40,22 +40,7 @@ type Props = { send: Send; onSaveEndedAway: OnSaveEndedAway }
 
 export function NewMeal({ photo, ...props }: Props & { photo: File }) {
   const { send } = props
-  const [meal] = useState<Meal>(() => ({
-    id: crypto.randomUUID(),
-    name: null,
-    foods: [],
-    ingredients: [],
-    ...eatenAt(new Date()),
-    portion: null,
-    unchecked_foods: [],
-    unchecked_ingredients: [],
-    unconfirmed_ingredients: [],
-    unchecked_name_or_portion: false,
-    awaiting_recognition: false,
-    removed_items: [],
-    coffees: 0,
-    glasses_of_water: 0,
-  }))
+  const [meal] = useState<Meal>(() => emptyMeal())
   const [jpeg, setJpeg] = useState<Blob>()
   const [unreadable, setUnreadable] = useState(false)
   const [recognition, setRecognition] = useState<Recognition>('running')
@@ -148,35 +133,19 @@ function MealForm(
   },
 ) {
   const { send, meal, newPhoto, recognition } = props
-  const shown = accepted(meal)
-  const [name, setName] = useState(meal.name ?? '')
-  const [eaten, setEaten] = useState(() => localMinute(meal.eaten_at))
-  const [foods, setFoods] = useState(shown.foods)
-  const [ingredients, setIngredients] = useState(shown.ingredients)
-  const [portion, setPortion] = useState(meal.portion)
-  const [likely, setLikely] = useState(meal.unconfirmed_ingredients)
-  // What the user took out of a list or answered no to.
-  const [removed, setRemoved] = useState(meal.removed_items)
-  // Text typed in an "Add" field that is not in its list yet. Saving includes it.
-  const [nextFood, setNextFood] = useState('')
-  const [nextIngredient, setNextIngredient] = useState('')
+  const [draft, setDraft] = useState<MealDraft>(() => draftOf(meal))
   const { save, saving, unconfirmed } = useSave(props.onSaveEndedAway)
-  const questions = newItems(likely, ingredients, removed)
+  const questions = questionsOf(draft)
   const awaiting = recognition === 'running' || meal.awaiting_recognition
 
   useEffect(() => {
-    if (typeof recognition === 'object') fillIn(recognition)
+    if (typeof recognition === 'object') {
+      setDraft((current) => withDish(current, recognition))
+    }
   }, [recognition])
 
-  /** Adds what was recognised to what the user has entered by now, as the database does later. */
-  function fillIn(dish: Dish) {
-    setName((entered) => (entered.trim() ? entered : (dish.name ?? '')))
-    setPortion((picked) => picked ?? dish.portion)
-    setFoods([...foods, ...newItems(dish.foods, withItem(foods, nextFood), removed)])
-    const listed = withItem(ingredients, nextIngredient)
-    const visible = newItems(dish.visible_ingredients, listed, removed)
-    setIngredients([...ingredients, ...visible])
-    setLikely(newItems(dish.hidden_ingredients, [...listed, ...visible], removed))
+  function set<K extends keyof MealDraft>(field: K, value: MealDraft[K]) {
+    setDraft((current) => ({ ...current, [field]: value }))
   }
 
   async function putPhoto(jpeg: Blob) {
@@ -194,27 +163,10 @@ function MealForm(
   }
 
   function saveMeal() {
-    // Unless the user changes it, the time keeps its offset, and so its day, in another time zone.
-    const { eaten_at, utc_offset_minutes } =
-      eaten === localMinute(meal.eaten_at) ? meal : eatenAt(new Date(eaten))
-    const allIngredients = withItem(ingredients, nextIngredient)
-    const details: MealDetails = {
-      name: name.trim() || null,
-      foods: withItem(foods, nextFood),
-      ingredients: allIngredients,
-      eaten_at,
-      utc_offset_minutes,
-      portion,
-      unchecked_foods: [],
-      unchecked_ingredients: [],
-      unconfirmed_ingredients: newItems(questions, allIngredients, []),
-      unchecked_name_or_portion: false,
-      awaiting_recognition: awaiting,
-      removed_items: awaiting ? removed : [],
-    }
+    const details = detailsToSave(meal, draft, awaiting)
     const putAll = async () =>
       (!(newPhoto instanceof Blob) || (await putPhoto(newPhoto))) && (await putMeal(details))
-    const day = dayAt(eaten_at, utc_offset_minutes)
+    const day = dayAt(details.eaten_at, details.utc_offset_minutes)
     const elsewhere: SavedElsewhere | null =
       day === localDay(new Date()) ? null : { id: meal.id, day }
     void save(putAll, { replace: true, state: elsewhere })
@@ -233,52 +185,72 @@ function MealForm(
         <label>
           Name
           <input
-            value={name}
+            value={draft.name}
             maxLength={LONGEST_TEXT}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => set('name', event.target.value)}
           />
         </label>
         <label>
           Eaten at
           <input
             type="datetime-local"
-            value={eaten}
-            onChange={(event) => setEaten(event.target.value)}
+            value={draft.eaten}
+            onChange={(event) => set('eaten', event.target.value)}
           />
         </label>
         <Choices
           title="Portion"
           layout="ratings"
           options={PORTIONS}
-          picked={portion}
-          onPick={setPortion}
+          picked={draft.portion}
+          onPick={(portion) => set('portion', portion)}
         />
         <Items
           label="Add food"
-          items={foods}
-          full={foods.length >= MOST_ITEMS}
-          onItems={setFoods}
-          onRemoved={(food) => setRemoved(withItem(removed, food))}
-          next={nextFood}
-          onNext={setNextFood}
+          items={draft.foods}
+          full={draft.foods.length >= MOST_ITEMS}
+          onItems={(foods) => set('foods', foods)}
+          onRemoved={(food) =>
+            setDraft((current) => ({ ...current, removed: withItem(current.removed, food) }))
+          }
+          next={draft.nextFood}
+          onNext={(nextFood) => set('nextFood', nextFood)}
         />
         <Items
           label="Add ingredient"
-          items={ingredients}
-          full={ingredients.length + questions.length >= MOST_ITEMS}
-          onItems={setIngredients}
-          onRemoved={(ingredient) => setRemoved(withItem(removed, ingredient))}
-          next={nextIngredient}
-          onNext={setNextIngredient}
+          items={draft.ingredients}
+          full={draft.ingredients.length + questions.length >= MOST_ITEMS}
+          onItems={(ingredients) => set('ingredients', ingredients)}
+          onRemoved={(ingredient) =>
+            setDraft((current) => ({ ...current, removed: withItem(current.removed, ingredient) }))
+          }
+          next={draft.nextIngredient}
+          onNext={(nextIngredient) => set('nextIngredient', nextIngredient)}
         />
         {questions.length > 0 && <p>The photo cannot show these. Did the meal contain them?</p>}
         {questions.map((ingredient) => (
           <div key={ingredient} role="group" aria-label={`${ingredient}?`} className="question">
             <span>{ingredient}?</span>
-            <button type="button" onClick={() => setIngredients([...ingredients, ingredient])}>
+            <button
+              type="button"
+              onClick={() =>
+                setDraft((current) => ({
+                  ...current,
+                  ingredients: [...current.ingredients, ingredient],
+                }))
+              }
+            >
               Yes
             </button>
-            <button type="button" onClick={() => setRemoved([...removed, ingredient])}>
+            <button
+              type="button"
+              onClick={() =>
+                setDraft((current) => ({
+                  ...current,
+                  removed: [...current.removed, ingredient],
+                }))
+              }
+            >
               No
             </button>
           </div>
@@ -293,7 +265,7 @@ function MealForm(
           <button
             type="button"
             className="save"
-            disabled={!eaten || newPhoto === 'preparing'}
+            disabled={!draft.eaten || newPhoto === 'preparing'}
             onClick={saveMeal}
           >
             Save
@@ -416,18 +388,6 @@ function statusText(meal: Meal, recognition?: Recognition): string {
   if (recognition?.foods.length === 0) return 'No food was recognised. Add foods by hand.'
   if (meal.awaiting_recognition) return 'Foods will be filled in later.'
   return isUnchecked(meal) ? 'Not checked yet. Saving accepts these.' : ''
-}
-
-function eatenAt(time: Date): Pick<Meal, 'eaten_at' | 'utc_offset_minutes'> {
-  return { eaten_at: time.toISOString(), utc_offset_minutes: -time.getTimezoneOffset() }
-}
-
-/** The phone's local time as a datetime-local input holds it. */
-function localMinute(iso: string): string {
-  const time = new Date(iso)
-  const hours = String(time.getHours()).padStart(2, '0')
-  const minutes = String(time.getMinutes()).padStart(2, '0')
-  return `${localDay(time)}T${hours}:${minutes}`
 }
 
 /** The day the database derives from a time and its offset, as YYYY-MM-DD. */

@@ -1,3 +1,5 @@
+import { localMinute } from './days'
+
 export type Portion = 'small' | 'medium' | 'large'
 
 /** What the user can save of a meal. */
@@ -77,4 +79,105 @@ export function mealRequest({ id, coffees: _, glasses_of_water: __, ...details }
     body: JSON.stringify(details satisfies MealDetails),
   }
   return [`/api/meals/${id}`, init] as const
+}
+
+/** What a photo shows, as the server recognised it. */
+export type Dish = Pick<Meal, 'name' | 'portion' | 'foods'> & {
+  visible_ingredients: string[]
+  hidden_ingredients: string[]
+}
+
+/** What the user is editing in the meal form before saving. */
+export type MealDraft = {
+  name: string
+  eaten: string
+  foods: string[]
+  ingredients: string[]
+  portion: Portion | null
+  likely: string[]
+  /** What the user took out of a list or answered no to. */
+  removed: string[]
+  /** Text typed in an "Add" field that is not in its list yet. Saving includes it. */
+  nextFood: string
+  nextIngredient: string
+}
+
+function eatenAt(time: Date): Pick<Meal, 'eaten_at' | 'utc_offset_minutes'> {
+  return { eaten_at: time.toISOString(), utc_offset_minutes: -time.getTimezoneOffset() }
+}
+
+export function emptyMeal(now = new Date()): Meal {
+  return {
+    id: crypto.randomUUID(),
+    name: null,
+    foods: [],
+    ingredients: [],
+    ...eatenAt(now),
+    portion: null,
+    unchecked_foods: [],
+    unchecked_ingredients: [],
+    unconfirmed_ingredients: [],
+    unchecked_name_or_portion: false,
+    awaiting_recognition: false,
+    removed_items: [],
+    coffees: 0,
+    glasses_of_water: 0,
+  }
+}
+
+export function draftOf(meal: Meal): MealDraft {
+  const shown = accepted(meal)
+  return {
+    name: meal.name ?? '',
+    eaten: localMinute(meal.eaten_at),
+    foods: shown.foods,
+    ingredients: shown.ingredients,
+    portion: meal.portion,
+    likely: meal.unconfirmed_ingredients,
+    removed: meal.removed_items,
+    nextFood: '',
+    nextIngredient: '',
+  }
+}
+
+/** Adds what was recognised to what the user has entered by now, as the database does later. */
+export function withDish(draft: MealDraft, dish: Dish): MealDraft {
+  const listedIngredients = withItem(draft.ingredients, draft.nextIngredient)
+  const visible = newItems(dish.visible_ingredients, listedIngredients, draft.removed)
+  return {
+    ...draft,
+    name: draft.name.trim() ? draft.name : (dish.name ?? ''),
+    portion: draft.portion ?? dish.portion,
+    foods: [
+      ...draft.foods,
+      ...newItems(dish.foods, withItem(draft.foods, draft.nextFood), draft.removed),
+    ],
+    ingredients: [...draft.ingredients, ...visible],
+    likely: newItems(dish.hidden_ingredients, [...listedIngredients, ...visible], draft.removed),
+  }
+}
+
+export function questionsOf(draft: MealDraft): string[] {
+  return newItems(draft.likely, draft.ingredients, draft.removed)
+}
+
+export function detailsToSave(meal: Meal, draft: MealDraft, awaiting: boolean): MealDetails {
+  // Unless the user changes it, the time keeps its offset, and so its day, in another time zone.
+  const { eaten_at, utc_offset_minutes } =
+    draft.eaten === localMinute(meal.eaten_at) ? meal : eatenAt(new Date(draft.eaten))
+  const allIngredients = withItem(draft.ingredients, draft.nextIngredient)
+  return {
+    name: draft.name.trim() || null,
+    foods: withItem(draft.foods, draft.nextFood),
+    ingredients: allIngredients,
+    eaten_at,
+    utc_offset_minutes,
+    portion: draft.portion,
+    unchecked_foods: [],
+    unchecked_ingredients: [],
+    unconfirmed_ingredients: newItems(questionsOf(draft), allIngredients, []),
+    unchecked_name_or_portion: false,
+    awaiting_recognition: awaiting,
+    removed_items: awaiting ? draft.removed : [],
+  }
 }

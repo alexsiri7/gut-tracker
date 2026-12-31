@@ -9,7 +9,7 @@ export function Assistants({ send }: { send: Send }) {
   // undefined until loaded.
   const [assistants, setAssistants] = useState<Assistant[] | 'failed'>()
   const [revoking, setRevoking] = useState(false)
-  const [problem, setProblem] = useState<string>()
+  const [unrevoked, setUnrevoked] = useState<string>()
 
   const load = useCallback(async () => {
     const loaded = await getList<Assistant>(send, '/api/assistants')
@@ -22,12 +22,12 @@ export function Assistants({ send }: { send: Send }) {
   }, [load])
 
   async function revoke({ id, name }: Assistant) {
-    setProblem(undefined)
+    setUnrevoked(undefined)
     setRevoking(true)
     await send(`/api/assistants/${id}`, { method: 'DELETE' })
     const now = await load()
     if (now?.some((assistant) => assistant.id === id)) {
-      setProblem(`${name} could not be revoked. Try again.`)
+      setUnrevoked(name)
     }
     setRevoking(false)
   }
@@ -39,7 +39,11 @@ export function Assistants({ send }: { send: Send }) {
         add this address to it as an MCP server:
       </p>
       <p className="address">{window.location.origin}/mcp</p>
-      {problem && <p role="alert">{problem}</p>}
+      {unrevoked !== undefined && (
+        <p role="alert">
+          <bdi>{unrevoked}</bdi> could not be revoked. Try again.
+        </p>
+      )}
       {assistants === 'failed' && (
         <>
           <p>Your connected assistants could not be loaded.</p>
@@ -52,10 +56,10 @@ export function Assistants({ send }: { send: Send }) {
         assistants?.map((assistant) => (
           <div key={assistant.id} className="assistant">
             <p>
-              {assistant.name}, approved {new Date(assistant.approved_at).toLocaleString()}
+              <bdi>{assistant.name}</bdi>, approved {new Date(assistant.approved_at).toLocaleString()}
             </p>
             <button type="button" disabled={revoking} onClick={() => revoke(assistant)}>
-              Revoke {assistant.name}
+              Revoke <bdi>{assistant.name}</bdi>
             </button>
           </div>
         ))}

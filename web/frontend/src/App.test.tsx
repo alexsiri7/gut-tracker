@@ -179,6 +179,23 @@ test('an assistant that could not be revoked stays listed and says so', async ()
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('an assistant name is isolated where Settings shows it', async () => {
+  const assistant = { id: 'a1', name: 'Claude\u202eevil', approved_at: '2026-03-01T08:10:00Z' }
+  serverAnswers(async (path, init) => {
+    if (init.method === 'DELETE') return new Response('{}', { status: 503 })
+    if (path === '/api/assistants') return new Response(JSON.stringify([assistant]))
+    return new Response('{}')
+  })
+  open('/settings', SESSION)
+  const revoke = await button(`Revoke ${assistant.name}`)
+  const approved = screen.getByText(/, approved /)
+  expect(within(approved).getByText(assistant.name).tagName).toBe('BDI')
+  expect(within(revoke).getByText(assistant.name).tagName).toBe('BDI')
+  revoke.click()
+  const alert = await screen.findByRole('alert')
+  expect(within(alert).getByText(assistant.name).tagName).toBe('BDI')
+})
+
 test('a deletion the server does not confirm says so and can be repeated', async () => {
   // jsdom has no modal dialogs.
   HTMLDialogElement.prototype.showModal = function () {

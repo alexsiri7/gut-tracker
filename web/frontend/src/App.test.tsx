@@ -217,36 +217,62 @@ test('a saved photo recognition choice whose re-read fails recovers without repo
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-test('a new meal whose recognition returns 409 says photo recognition is off', async () => {
+async function pickMealPhoto(
+  answer: (path: string, init: RequestInit) => Promise<Response>,
+  check: (fetch: ReturnType<typeof serverAnswers>) => Promise<void>,
+) {
   vi.stubGlobal('createImageBitmap', async () => ({ width: 100, height: 100, close: () => {} }))
-  const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:photo')
-  const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-  const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-    drawImage: () => {},
-  } as unknown as CanvasRenderingContext2D)
-  const toBlob = vi
-    .spyOn(HTMLCanvasElement.prototype, 'toBlob')
-    .mockImplementation((callback) => callback(new Blob(['jpeg'], { type: 'image/jpeg' })))
+  const spies = [
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:photo'),
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {}),
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => {},
+    } as unknown as CanvasRenderingContext2D),
+    vi
+      .spyOn(HTMLCanvasElement.prototype, 'toBlob')
+      .mockImplementation((callback) => callback(new Blob(['jpeg'], { type: 'image/jpeg' }))),
+  ]
   try {
-    serverAnswers(async (path, init) => {
-      if (path === '/api/photo-recognition') return new Response(null, { status: 503 })
-      if (path === '/api/recognitions' && init.method === 'POST') {
-        return new Response(null, { status: 409 })
-      }
-      return new Response(path === '/api/me' ? '{}' : '[]')
-    })
+    const fetch = serverAnswers(answer)
     open('/', SESSION)
     const input = await screen.findByLabelText<HTMLInputElement>('Take photo')
     fireEvent.change(input, {
       target: { files: [new File(['jpeg'], 'meal.jpg', { type: 'image/jpeg' })] },
     })
-    await screen.findByText('Photo recognition is off. Add foods by hand.')
+    await check(fetch)
   } finally {
-    createObjectURL.mockRestore()
-    revokeObjectURL.mockRestore()
-    context.mockRestore()
-    toBlob.mockRestore()
+    for (const spy of spies) spy.mockRestore()
   }
+}
+
+test('a new meal does not post the photo when recognition is off', async () => {
+  await pickMealPhoto(
+    async (path) => {
+      if (path === '/api/photo-recognition') return new Response(JSON.stringify({ enabled: false }))
+      if (path === '/api/recognitions') return new Response(null, { status: 409 })
+      return new Response(path === '/api/me' ? '{}' : '[]')
+    },
+    async (fetch) => {
+      await screen.findByText('Photo recognition is off. Add foods by hand.')
+      expect(fetch.mock.calls.map(([path]) => path)).not.toContain('/api/recognitions')
+      expect(fetch.mock.calls.map(([path]) => path)).toContain('/api/photo-recognition')
+    },
+  )
+})
+
+test('a new meal whose recognition returns 409 says photo recognition is off', async () => {
+  await pickMealPhoto(
+    async (path, init) => {
+      if (path === '/api/photo-recognition') return new Response(null, { status: 503 })
+      if (path === '/api/recognitions' && init.method === 'POST') {
+        return new Response(null, { status: 409 })
+      }
+      return new Response(path === '/api/me' ? '{}' : '[]')
+    },
+    async () => {
+      await screen.findByText('Photo recognition is off. Add foods by hand.')
+    },
+  )
 })
 
 test('a deletion the server does not confirm says so and can be repeated', async () => {

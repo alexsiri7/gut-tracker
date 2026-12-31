@@ -490,9 +490,6 @@ def create_app(
 ) -> FastAPI:
     supabase_url = os.environ["SUPABASE_URL"]
     publishable_key = os.environ["SUPABASE_PUBLISHABLE_KEY"]
-    allowed_emails = os.environ["ALLOWED_EMAILS"].lower().split()
-    if not allowed_emails:
-        raise ValueError("ALLOWED_EMAILS is empty, so nobody could use the app")
     version_file = HERE / "VERSION"
     version = version_file.read_text().strip() if version_file.exists() else "dev"
     address_file = HERE / "APP_URL"
@@ -510,7 +507,6 @@ def create_app(
             httpx.AsyncClient(timeout=TIMEOUT_SECONDS, transport=transport) as requesty,
         ):
             app.state.supabase = supabase
-            app.state.allowed_emails = allowed_emails
             app.state.checks = Checks()
             app.state.address = address
             app.state.google_health = GoogleHealth(

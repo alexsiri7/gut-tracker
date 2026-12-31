@@ -75,7 +75,7 @@ jobs:
         run: |
           docker run -d --name app -p 8000:8000 \
             -e SUPABASE_URL=http://supabase.invalid -e SUPABASE_PUBLISHABLE_KEY=none \
-            -e ALLOWED_EMAILS=@example.com gut-tracker
+            gut-tracker
           curl -fsS --retry 10 --retry-all-errors --retry-delay 1 'http://127.0.0.1:8000/healthz?code=query-canary' ||
             { docker logs app; exit 1; }
           grep -q '<div id="root">' <<<"$(curl -fsS http://127.0.0.1:8000/suspects)"

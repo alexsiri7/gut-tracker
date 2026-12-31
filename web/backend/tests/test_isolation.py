@@ -61,10 +61,10 @@ def supabase() -> Iterator[httpx.Client]:
         yield client
 
 
-def sign_up(supabase: httpx.Client) -> Person:
+def sign_up(supabase: httpx.Client, email: str | None = None) -> Person:
     response = supabase.post(
         "/auth/v1/signup",
-        json={"email": f"{uuid.uuid4()}@example.com", "password": "password-1"},
+        json={"email": email or f"{uuid.uuid4()}@example.com", "password": "password-1"},
     )
     session = response.raise_for_status().json()
     return Person(session["user"]["id"], {"Authorization": f"Bearer {session['access_token']}"})
@@ -224,7 +224,6 @@ def wait_until_known(supabase: httpx.Client) -> None:
 def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("SUPABASE_URL", os.environ["API_URL"])
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", os.environ["PUBLISHABLE_KEY"])
-    monkeypatch.setenv("ALLOWED_EMAILS", "@example.com")
     with TestClient(create_app()) as app:
         yield app
 
@@ -1551,3 +1550,165 @@ def test_only_a_confirmed_address_lets_a_user_and_their_assistant_in(supabase, a
     assert call_tool(app, token, "read_suspects").status_code == 401
     direct = supabase.post("/rest/v1/rpc/read_suspects", json={"token": token})
     assert direct.status_code == 401
+
+
+POLICIES_THAT_SKIP_THE_LIST = """
+    select policyname from pg_policies
+    where (schemaname = 'gut_tracker' or policyname like 'gut-tracker %')
+      and (coalesce(qual, 'caller_is_allowed') !~ 'caller_is_allowed'
+        or coalesce(with_check, 'caller_is_allowed') !~ 'caller_is_allowed')
+"""
+
+
+def change_list(statement: str, *values: str) -> None:
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.execute(statement, values)
+
+
+def test_every_policy_asks_whether_the_caller_may_use_the_app():
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        assert db.execute(POLICIES_THAT_SKIP_THE_LIST).fetchall() == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "email", "allowed"),
+    [
+        ("ann@{d}", "Ann@{d}", True),
+        ("ann@{d}", "bob@{d}", False),
+        ("ann@{d}", "ann@{d}.evil.example", False),
+        ("@{d}", "bob@{d}", True),
+        ("@{d}", "bob@not-{d}", False),
+        ("@{d}", "bob@sub.{d}", False),
+        ("@{u}", "bob@{d}", False),
+    ],
+)
+def test_an_entry_is_one_address_or_a_whole_domain(supabase, app, entry, email, allowed):
+    domain = f"a-{uuid.uuid4().hex}.example"
+    # An underscore stands for any character in a SQL pattern, but not here.
+    names = {"d": domain, "u": domain.replace("-", "_")}
+    change_list("insert into gut_tracker.allowed_emails values (%s)", entry.format(**names))
+    person = sign_up(supabase, email.format(**names))
+    assert app.get("/api/me", headers=person.headers).status_code == (200 if allowed else 403)
+
+
+@pytest.mark.parametrize("entry", ["Ann@elsewhere.example", "elsewhere.example", "a@b.c d@e.f", ""])
+def test_the_list_refuses_an_entry_that_would_never_match(entry):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        change_list("insert into gut_tracker.allowed_emails values (%s)", entry)
+
+
+def test_nobody_can_read_or_change_the_list_through_the_api(supabase, owner, stranger):
+    table = "/rest/v1/allowed_emails"
+    assert supabase.get(table, headers=stranger).status_code in (401, 403)
+    new = {"entry": "mine@elsewhere.example"}
+    assert supabase.post(table, json=new, headers=stranger).status_code in (401, 403)
+    assert supabase.get(table, headers=owner.headers).status_code == 403
+    assert supabase.post(table, json=new, headers=owner.headers).status_code == 403
+    assert (
+        supabase.post(
+            "/rest/v1/rpc/is_allowed", json={"account": owner.id}, headers=owner.headers
+        ).status_code
+        == 403
+    )
+
+
+def refreshes(person: Person) -> bool:
+    """Whether the hourly refresh gets as far as wanting Google's client for this person."""
+    warnings: list[str] = []
+    with psycopg.connect(os.environ["DB_URL"]) as db:
+        db.add_notice_handler(lambda notice: warnings.append(notice.message_primary or ""))
+        db.execute(
+            "update gut_tracker.google_health set refused = true where user_id <> %s", (person.id,)
+        )
+        # Without a client it returns before its first commit, so all this can be undone.
+        db.execute("call gut_tracker.refresh_sleep(null, null)")
+        db.rollback()
+    return any("no sleep refresh" in warning for warning in warnings)
+
+
+def test_who_is_taken_off_the_list_loses_every_way_in_at_once(supabase, app):
+    email = f"{uuid.uuid4()}@elsewhere.example"
+    person = sign_up(supabase, email)
+    time = "2026-01-02T08:00:00Z"
+    entries = {
+        "drinks": {"kind": "coffee", "had_at": time, "utc_offset_minutes": 0},
+        "gut_checks": {"pain": 1, "checked_at": time, "utc_offset_minutes": 0},
+        "weekly_measures": {"weight_kg": 80, "measured_at": time, "utc_offset_minutes": 0},
+        "meals": {"id": str(uuid.uuid4()), "eaten_at": time, "utc_offset_minutes": 0},
+        "google_health": {"refresh_token": "google-token"},
+        "nights": {
+            "started_at": "2026-01-01T23:00:00Z",
+            "start_utc_offset_minutes": 0,
+            "ended_at": "2026-01-02T07:00:00Z",
+            "end_utc_offset_minutes": 0,
+            "minutes_asleep": 440,
+        },
+        "assistants": {"name": "Helper", "code_hash": hash_of(f"first {email}")},
+    }
+
+    def add(table: str) -> httpx.Response:
+        return supabase.post(f"/rest/v1/{table}", json=entries[table], headers=person.headers)
+
+    def rows(table: str) -> int:
+        read = {"params": {"select": "user_id"}, "headers": person.headers}
+        return len(supabase.get(f"/rest/v1/{table}", **read).raise_for_status().json())
+
+    def call(function: str, **arguments: str) -> httpx.Response:
+        return supabase.post(f"/rest/v1/rpc/{function}", json=arguments)
+
+    def counts() -> dict[str, int]:
+        return {table: rows(table) for table in entries}
+
+    nothing, one_each = dict.fromkeys(entries, 0), dict.fromkeys(entries, 1)
+    photo = f"{person.id}/{photo_name(uuid.uuid4())}"
+    days = {"first_day": "2026-01-01", "last_day": "2026-01-31"}
+
+    # An account of another app, that was never on the list.
+    assert {table: add(table).status_code for table in entries} == dict.fromkeys(entries, 403)
+    assert upload(supabase, photo, person.headers).is_client_error
+    assert app.get("/api/me", headers=person.headers).status_code == 403
+
+    change_list("insert into gut_tracker.allowed_emails values (%s)", email)
+    for table in entries:
+        add(table).raise_for_status()
+    upload(supabase, photo, person.headers).raise_for_status()
+    token = call("connect_assistant", code=f"first {email}").json()
+    later = {"name": "Later", "code_hash": hash_of(f"second {email}")}
+    assert counts() == one_each
+    supabase.post("/rest/v1/assistants", json=later, headers=person.headers).raise_for_status()
+    assert app.get("/api/me", headers=person.headers).status_code == 200
+    assert call("read_log", token=token, **days).json()["drinks"]
+    assert refreshes(person)
+
+    change_list("delete from gut_tracker.allowed_emails where entry = %s", email)
+    assert counts() == nothing
+    assert {table: add(table).status_code for table in entries} == dict.fromkeys(entries, 403)
+    address = f"/storage/v1/object/gut-tracker-photos/{photo}"
+    assert supabase.get(address, headers=person.headers).is_client_error
+    assert sign_url(supabase, photo, person.headers).is_client_error
+    assert list_folder(supabase, person.id, person.headers) == []
+    other = f"{person.id}/{photo_name(uuid.uuid4())}"
+    assert upload(supabase, other, person.headers).is_client_error
+    supabase.request(
+        "DELETE",
+        "/storage/v1/object/gut-tracker-photos",
+        json={"prefixes": [photo]},
+        headers=person.headers,
+    )
+    assert app.get("/api/me", headers=person.headers).status_code == 403
+    assert call("assistant_owner", token=token).json() == []
+    assert call("read_log", token=token, **days).status_code == 401
+    assert call("read_suspects", token=token).status_code == 401
+    assert call("connect_assistant", code=f"second {email}").json() is None
+    assert not refreshes(person)
+
+    # Nothing was lost, so putting them back is enough.
+    change_list("insert into gut_tracker.allowed_emails values (%s)", email)
+    assert counts() == {**one_each, "assistants": 2}
+    assert supabase.get(address, headers=person.headers).content == IMAGE
+    assert call("read_log", token=token, **days).json()["drinks"]
+    assert refreshes(person)
+
+
+def hash_of(code: str) -> str:
+    return f"\\x{sha256(code.encode()).hexdigest()}"

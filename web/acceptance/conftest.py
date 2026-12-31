@@ -82,7 +82,6 @@ def address(all_internet: Internet) -> Iterator[str]:
         "GOOGLE_HEALTH_CLIENT_ID": CLIENT_ID,
         "GOOGLE_HEALTH_CLIENT_SECRET": CLIENT_SECRET,
         "REQUESTY_API_KEY": "key",
-        "ALLOWED_EMAILS": "@example.com",
         "HTTPS_PROXY": all_internet.address,
         "SSL_CERT_FILE": str(all_internet.certificate),
     }

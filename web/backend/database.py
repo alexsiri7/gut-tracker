@@ -2,9 +2,8 @@ import logging
 from typing import Annotated, Any
 
 import httpx
-from fastapi import Depends, Request
-
-from auth import AccessToken
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +22,19 @@ class SessionRefused(DatabaseError):
 
 class DatabaseUnavailable(DatabaseError):
     """Supabase could not be reached or did not succeed."""
+
+
+async def access_token(
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
+    ],
+) -> str:
+    if credentials is None:
+        raise HTTPException(401)
+    return credentials.credentials
+
+
+AccessToken = Annotated[str, Depends(access_token)]
 
 
 class Database:

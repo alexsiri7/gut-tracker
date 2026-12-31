@@ -252,9 +252,21 @@ dialog::backdrop {
   background: rgb(0 0 0 / 50%);
 }
 
+.request dt {
+  font-size: 0.875rem;
+}
+
+.request dd {
+  margin: 0;
+}
+
+.request dd + dt {
+  margin-top: 0.75rem;
+}
+
 .address,
 .assistant p,
-.request p {
+.request dd {
   overflow-wrap: anywhere;
 }
 

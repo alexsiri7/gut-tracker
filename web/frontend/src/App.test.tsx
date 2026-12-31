@@ -2,6 +2,7 @@ import { AuthError, type AuthChangeEvent, type Session } from '@supabase/supabas
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { App, type Auth } from './App'
+import type { AskingAssistant } from './ApproveAssistant'
 import { type CheckIn, dayOfMarkedLoss } from './weeklyMeasures'
 
 const SESSION: Session = {
@@ -117,7 +118,11 @@ test('signing in from any page returns to the root', async () => {
 
 test('signing in from the page an assistant opened comes back to it', async () => {
   const query = '?client_id=c&redirect_uri=r&code_challenge=x'
-  const asked = { name: 'Claude', returns_to: 'claude.example' }
+  const asked: AskingAssistant = {
+    name: 'Claude',
+    returns_to: 'claude.example',
+    return_address: 'https://claude.example/callback',
+  }
   const fetch = serverAnswers(
     async (path) =>
       new Response(path.startsWith('/api/assistants') ? JSON.stringify(asked) : '[]'),
@@ -134,6 +139,7 @@ test('signing in from the page an assistant opened comes back to it', async () =
   open('/', SESSION)
   await button('Approve')
   screen.getByText('claude.example')
+  screen.getByText('https://claude.example/callback')
   expect(fetch.mock.calls.map(([path]) => path)).toContain(`/api/assistants/request${query}`)
   cleanup()
 
@@ -142,10 +148,13 @@ test('signing in from the page an assistant opened comes back to it', async () =
 })
 
 test('an approval that fails says so and can be repeated', async () => {
+  const asked: AskingAssistant = {
+    name: 'Claude',
+    returns_to: 'claude.example',
+    return_address: 'https://claude.example/callback',
+  }
   serverAnswers(async (_path, init) =>
-    init.method === 'POST'
-      ? new Response('{}', { status: 503 })
-      : new Response(JSON.stringify({ name: 'Claude', returns_to: 'claude.example' })),
+    init.method === 'POST' ? new Response('{}', { status: 503 }) : new Response(JSON.stringify(asked)),
   )
   open('/approve-assistant?client_id=c', SESSION)
   ;(await button('Approve')).click()

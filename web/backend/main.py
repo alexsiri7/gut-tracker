@@ -366,12 +366,17 @@ async def list_suspects(db: Db) -> list[Suspect]:
 class AskingAssistant(BaseModel):
     name: str
     returns_to: str
+    return_address: str
 
 
 @signed_in.get("/assistants/request")
 async def describe_access_request(asked: Annotated[AccessRequest, Query()]) -> AskingAssistant:
     """Who asks for access, for the user to decide."""
-    return AskingAssistant(name=asked.client.client_name, returns_to=asked.returns_to)
+    return AskingAssistant(
+        name=asked.client.client_name,
+        returns_to=asked.returns_to,
+        return_address=asked.return_address,
+    )
 
 
 @signed_in.post("/assistants")

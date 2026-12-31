@@ -612,6 +612,26 @@ def test_the_export_for_chat_tells_what_is_not_known(client_for):
     )
 
 
+@pytest.mark.parametrize(
+    ("last_day", "status"),
+    [("2026-01-01", 200), ("2027-01-01", 200), ("2027-01-02", 422), ("2025-12-31", 422)],
+)
+def test_the_export_for_chat_allows_at_most_a_leap_year_at_once(client_for, last_day, status):
+    asked = []
+
+    def supabase(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        if request.url.path == "/auth/v1/user":
+            return account()
+        return httpx.Response(200, json=LOG if request.url.path.endswith("log_of_days") else [])
+
+    days = {"first_day": "2026-01-01", "last_day": last_day}
+    with client_for(supabase) as client:
+        response = client.get("/api/export/chat", params=days, headers=BEARER)
+    assert response.status_code == status
+    assert ("/rest/v1/rpc/log_of_days" in asked) is (status == 200)
+
+
 def test_an_export_without_all_photos_does_not_arrive_as_complete(client_for):
     photo = f"{MEAL_ID}.jpg"
 

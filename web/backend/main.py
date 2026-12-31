@@ -32,7 +32,7 @@ from google_health import ConsentRefused, Google, GoogleHealth, GoogleUnavailabl
 from jpeg import NotJpeg, only_image
 from late_recognition import LATE_SECONDS, MOST_LATE_MEALS, Late
 from limits import Checks, TooManyRefusals
-from log_model import as_log
+from log_model import MOST_DAYS, as_log
 from photos import MealPhotos, PhotoMissing, StorageUnavailable, photo_name
 from recognition import (
     TIMEOUT_SECONDS,
@@ -421,7 +421,7 @@ async def all_suspects(db: Database) -> list[Suspect]:
 @signed_in.get("/export/chat")
 async def export_for_chat(first_day: date, last_day: date, db: Db) -> Response:
     """The entries of these days and all suspects, as an assistant gets them, to read as text."""
-    if last_day < first_day:
+    if not 1 <= (last_day - first_day).days + 1 <= MOST_DAYS:
         raise HTTPException(422)
     rows = await log_of_days(db, first_day.isoformat(), last_day.isoformat())
     text = chat_export.as_text(

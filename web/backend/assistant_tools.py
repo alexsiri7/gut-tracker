@@ -12,9 +12,7 @@ from pydantic import BaseModel, Field
 
 import suspects
 from database import DatabaseError, call_without_user
-from log_model import Log, as_log
-
-MOST_DAYS = 366
+from log_model import MOST_DAYS, Log, as_log
 
 server = MCPServer(
     "gut-tracker",

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, expect, test, vi } from 'vitest'
 import { App, type Auth } from './App'
 import type { AskingAssistant } from './ApproveAssistant'
+import './style.css'
 import { type CheckIn, dayOfMarkedLoss } from './weeklyMeasures'
 
 const SESSION: Session = {
@@ -180,7 +181,7 @@ test('an assistant that could not be revoked stays listed and says so', async ()
 })
 
 test('an assistant name is isolated where Settings shows it', async () => {
-  const assistant = { id: 'a1', name: 'Claude\u202eevil', approved_at: '2026-03-01T08:10:00Z' }
+  const assistant = { id: 'a1', name: 'Claude\u2069\u202eevil', approved_at: '2026-03-01T08:10:00Z' }
   serverAnswers(async (path, init) => {
     if (init.method === 'DELETE') return new Response('{}', { status: 503 })
     if (path === '/api/assistants') return new Response(JSON.stringify([assistant]))
@@ -189,11 +190,16 @@ test('an assistant name is isolated where Settings shows it', async () => {
   open('/settings', SESSION)
   const revoke = await button(`Revoke ${assistant.name}`)
   const approved = screen.getByText(/, approved /)
-  expect(within(approved).getByText(assistant.name).tagName).toBe('BDI')
-  expect(within(revoke).getByText(assistant.name).tagName).toBe('BDI')
+  const expectIsolated = (container: HTMLElement) => {
+    const name = within(container).getByText(assistant.name)
+    expect(name.tagName).toBe('BDI')
+    expect(getComputedStyle(name).display).toBe('inline-block')
+  }
+  expectIsolated(approved)
+  expectIsolated(revoke)
   revoke.click()
   const alert = await screen.findByRole('alert')
-  expect(within(alert).getByText(assistant.name).tagName).toBe('BDI')
+  expectIsolated(alert)
 })
 
 test('a deletion the server does not confirm says so and can be repeated', async () => {

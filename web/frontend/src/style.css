@@ -270,6 +270,13 @@ dialog::backdrop {
   overflow-wrap: anywhere;
 }
 
+/* Atomic inline keeps bidi terminators like U+2069 or U+2029 from closing <bdi>. */
+bdi {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .sleep output {
   display: block;
   min-height: 2.25rem;

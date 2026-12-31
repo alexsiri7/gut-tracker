@@ -1258,6 +1258,8 @@ def test_assistant_access_ends_after_90_days(supabase, app):
     assert supabase.post("/rest/v1/rpc/read_log", json={"token": token, **days}).status_code == 401
     assert supabase.post("/rest/v1/rpc/read_suspects", json={"token": token}).status_code == 401
     assert supabase.post("/rest/v1/rpc/assistant_owner", json={"token": token}).json() == []
+    listed = app.get("/api/assistants", headers=person.headers).raise_for_status().json()
+    assert [assistant["name"] for assistant in listed] == ["Assistant"]
 
 
 def test_every_use_of_a_token_is_recorded(supabase, app):
@@ -1399,8 +1401,8 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
     data = json.loads(archive.read("data.json"))
     [google], [assistant] = rows.pop("google_health"), rows.pop("assistants")
     assert data.pop("google_health") == {key: google[key] for key in ("refused", "imported_at")}
-    names = ("name", "approved_at", "connected", "last_used_at", "access_ends_at")
-    assert data.pop("assistants") == [{key: assistant[key] for key in names}]
+    withheld = {"id", "user_id", "code_hash", "token_hash"}
+    assert data.pop("assistants") == [{k: v for k, v in assistant.items() if k not in withheld}]
     assert data == rows
     photos = {name: archive.read(name) for name in archive.namelist() if name != "data.json"}
     meal_photo = f"photos/{rows['meals'][0]['id']}.jpg"

@@ -21,9 +21,10 @@ import {
   withDish,
   withItem,
 } from './mealModel'
+import { getPhotoRecognition } from './photoRecognition'
 import { type OnSaveEndedAway, useSave } from './useSave'
 
-type Recognition = Dish | 'running' | 'failed'
+type Recognition = Dish | 'running' | 'failed' | 'off'
 
 const LONGEST_EDGE = 1600
 // The limits of the meals table.
@@ -52,19 +53,22 @@ export function NewMeal({ photo, ...props }: Props & { photo: File }) {
   useEffect(() => {
     if (!jpeg) return
     const closed = new AbortController()
-    async function recognise() {
+    async function recognise(): Promise<Recognition> {
+      // Without an answer the photo goes to the server, which sends it on only if it may.
+      if ((await getPhotoRecognition(send))?.enabled === false) return 'off'
+      if (closed.signal.aborted) return 'failed'
       const response = await send('/api/recognitions', {
         method: 'POST',
         headers: { 'Content-Type': 'image/jpeg' },
         body: jpeg,
         signal: AbortSignal.any([closed.signal, AbortSignal.timeout(RECOGNITION_TIMEOUT)]),
       })
-      const dish: Dish | 'failed' = response?.ok
-        ? await response.json().catch(() => 'failed')
-        : 'failed'
-      if (!closed.signal.aborted) setRecognition(dish)
+      if (response?.status === 409) return 'off'
+      return response?.ok ? response.json().catch(() => 'failed') : 'failed'
     }
-    void recognise()
+    void recognise().then((result) => {
+      if (!closed.signal.aborted) setRecognition(result)
+    })
     return () => closed.abort()
   }, [send, jpeg])
 
@@ -385,6 +389,7 @@ async function shrink(photo: File): Promise<Blob> {
 function statusText(meal: Meal, recognition?: Recognition): string {
   if (recognition === 'running') return 'Recognising the photo. You can save already.'
   if (recognition === 'failed') return 'The photo could not be recognised. Add foods by hand.'
+  if (recognition === 'off') return 'Photo recognition is off. Add foods by hand.'
   if (recognition?.foods.length === 0) return 'No food was recognised. Add foods by hand.'
   if (meal.awaiting_recognition) return 'Foods will be filled in later.'
   return isUnchecked(meal) ? 'Not checked yet. Saving accepts these.' : ''

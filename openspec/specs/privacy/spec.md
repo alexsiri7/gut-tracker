@@ -34,6 +34,29 @@ The app SHALL send only the food photo to an AI recognition service, with any lo
 - **WHEN** a food photo is sent for recognition
 - **THEN** the request carries no location, no other health data and no identity
 
+### Requirement: Choice about photo recognition
+The app SHALL say that meal photos go to an outside AI service where the user picks one, and SHALL let the user turn recognition off and on at any time. Recognition is on until the user turns it off. While it is off, or the app cannot tell what the user chose, the app MUST NOT send a photo to the service.
+
+#### Scenario: Told before a photo is sent
+- **WHEN** the user is about to take or choose a meal photo
+- **THEN** the app says that meal photos go to an outside AI service, and leads to where this can be turned off
+
+#### Scenario: Recognition turned off
+- **WHEN** the user has turned recognition off and photographs a meal
+- **THEN** the photo is not sent to the service
+
+#### Scenario: Turned off while a meal waits
+- **WHEN** the user turns recognition off while a saved meal still awaits it
+- **THEN** the meal stops waiting, and its photo is not sent if the user turns recognition on again
+
+#### Scenario: Choice cannot be read
+- **WHEN** the app cannot read what the user chose
+- **THEN** no photo is sent, and a saved meal that awaits recognition keeps waiting
+
+#### Scenario: Choice after deleting everything
+- **WHEN** the user who turned recognition off asks to delete everything
+- **THEN** the app says before they confirm that recognition is on again afterwards, and it is
+
 ### Requirement: Assistant access by consent
 The app MUST give an assistant access over MCP only after the signed-in user approves that connection, and SHALL let the user revoke it at any time.
 

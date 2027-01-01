@@ -69,6 +69,34 @@ def test_photo_recognised(new_phone, recognition, google, photo):
         assert not image.getexif().get_ifd(0x8825), "the photo still says where it was taken"
 
 
+def test_told_before_a_photo_is_sent(phone):
+    expect(phone.photo_notice).to_be_visible()
+    phone.open_photo_settings()
+
+
+def test_turned_off_while_a_meal_waits(phone, recognition, photo):
+    recognition.hold()
+    phone.take_photo(photo)
+    phone.save()
+    recognition.finish()
+    phone.open_today()
+    expect(phone.entries).to_contain_text("Foods not recognised yet")
+    # Opening Today tries the meal again, which must be over before recognition is turned off.
+    phone.page.wait_for_load_state("networkidle")
+
+    phone.turn_recognition_off()
+    recognition.requests.clear()
+    recognition.sees(Dish("Chicken tikka", foods=("Curry",)))
+    phone.open_today()
+    expect(phone.entries).to_have_count(1)
+    expect(phone.entries).not_to_contain_text("Foods not recognised yet")
+
+    phone.turn_recognition_on()
+    phone.open_today()
+    phone.page.wait_for_load_state("networkidle")
+    assert recognition.requests == []
+
+
 def test_unapproved_connection(address):
     headers = {"Accept": "application/json, text/event-stream"}
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}

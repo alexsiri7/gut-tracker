@@ -98,6 +98,7 @@ export function YourData({ send, onDeleted }: { send: Send; onDeleted: () => voi
           It also disconnects Google Health and revokes every AI assistant. Your account stays, so you
           can sign in and start again.
         </p>
+        <p>If you turned photo recognition off, it is on again afterwards.</p>
         <div className="actions">
           <button type="button" onClick={() => confirmation.current?.close()}>
             Cancel

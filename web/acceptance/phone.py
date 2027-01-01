@@ -106,6 +106,15 @@ class Phone:
     # Today
 
     @property
+    def photo_notice(self) -> Locator:
+        return self.page.get_by_text("Meal photos go to an outside AI service")
+
+    def open_photo_settings(self) -> None:
+        """From the notice."""
+        tap(self.page.get_by_role("link", name="Photo recognition settings"))
+        expect(self._turn_off_recognition).to_be_visible()
+
+    @property
     def nothing_logged(self) -> Locator:
         return self.page.get_by_text("Nothing logged yet.")
 
@@ -305,6 +314,11 @@ class Phone:
         tap(self._save_button)
         expect(self.page.get_by_role("heading", name="Today")).to_be_visible()
 
+    @property
+    def recognition_is_off(self) -> Locator:
+        """In the form of a new meal, and in Settings."""
+        return self.page.get_by_text("Photo recognition is off. Add foods by hand.")
+
     # A saved meal in the log
 
     @staticmethod
@@ -342,8 +356,26 @@ class Phone:
 
     def open_settings(self) -> None:
         self.open_today()
-        tap(self.page.get_by_role("link", name="Settings"))
+        tap(self.page.get_by_role("link", name="Settings", exact=True))
         expect(self.page.get_by_role("heading", name="Settings")).to_be_visible()
+
+    def turn_recognition_off(self) -> None:
+        self.open_settings()
+        tap(self._turn_off_recognition)
+        expect(self._turn_on_recognition).to_be_enabled()
+
+    def turn_recognition_on(self) -> None:
+        self.open_settings()
+        tap(self._turn_on_recognition)
+        expect(self._turn_off_recognition).to_be_enabled()
+
+    @property
+    def _turn_off_recognition(self) -> Locator:
+        return self.page.get_by_role("button", name="Turn off photo recognition")
+
+    @property
+    def _turn_on_recognition(self) -> Locator:
+        return self.page.get_by_role("button", name="Turn on photo recognition")
 
     def ask_google_for_sleep(self) -> None:
         """Go as far as Google's consent screen."""

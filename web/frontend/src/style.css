@@ -270,6 +270,10 @@ dialog::backdrop {
   overflow-wrap: anywhere;
 }
 
+.assistant button {
+  padding: 0.5rem 1rem;
+}
+
 /* Atomic inline keeps bidi terminators like U+2069 or U+2029 from closing <bdi>. */
 bdi {
   display: inline-block;

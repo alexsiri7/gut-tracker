@@ -9,6 +9,7 @@ import {
   sendCode,
   takeGoogleAnswer,
 } from './googleHealth'
+import { RecognitionSetting } from './RecognitionSetting'
 import { YourData } from './YourData'
 
 export function Settings({ send }: { send: Send }) {
@@ -26,6 +27,10 @@ export function Settings({ send }: { send: Send }) {
   return (
     <>
       <h1>Settings</h1>
+      <section className="setting">
+        <h2>Photo recognition</h2>
+        <RecognitionSetting send={send} />
+      </section>
       <section className="setting">
         <h2>Google Health</h2>
         <GoogleHealthSetting send={send} />

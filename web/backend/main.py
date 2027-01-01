@@ -43,6 +43,7 @@ from recognition import (
     Unavailable,
     Unusable,
 )
+from recognition_choice import RecognitionChoice, is_turned_on, stored_choice
 from response_headers import ResponseHeaders
 from suspects import Suspect
 
@@ -215,11 +216,39 @@ async def jpeg_body(request: Request) -> bytes:
 JpegBody = Annotated[bytes, Depends(jpeg_body)]
 
 
+@signed_in.get("/photo-recognition")
+async def read_recognition_choice(db: Db) -> RecognitionChoice:
+    return RecognitionChoice(enabled=await is_turned_on(db))
+
+
+@signed_in.put("/photo-recognition", status_code=204)
+async def save_recognition_choice(choice: RecognitionChoice, db: Db) -> None:
+    """Turning it off also ends the waiting of saved meals, which stay as the user left them."""
+    await db.ask(
+        "POST",
+        "photo_recognition",
+        headers={"Prefer": "resolution=merge-duplicates"},
+        json=choice.model_dump(),
+    )
+    if not choice.enabled:
+        # After the choice, so that a meal saved in between finds recognition off.
+        await db.ask(
+            "PATCH",
+            "meals",
+            params={"awaiting_recognition": "is.true"},
+            json={"awaiting_recognition": False, "removed_items": []},
+        )
+
+
 @signed_in.post("/recognitions", max_body_size=MOST_PHOTO_BYTES)
-async def recognise_photo(jpeg: JpegBody, user: CurrentUser, recognition: PhotoRecognition) -> Dish:
+async def recognise_photo(
+    jpeg: JpegBody, user: CurrentUser, db: Db, recognition: PhotoRecognition
+) -> Dish:
     """What a photo shows, for a meal that is not saved yet. Nothing is stored."""
     try:
         async with recognition.turn(user.id):
+            if not await is_turned_on(db):
+                raise HTTPException(409)
             return await recognition.recognise(jpeg)
     except Unavailable as error:
         logger.warning("A photo could not be recognised: %r", error)
@@ -445,10 +474,12 @@ async def export_everything(db: Db, photos: MealPhotos) -> Response:
         "assistants",
         params={"select": "name,approved_at,connected", "order": "approved_at,id"},
     )
+    choice = await stored_choice(db)
     data = {
         **await log_of_days(db, "-infinity", "infinity"),
         "google_health": next(iter(google.json()), None),
         "assistants": approved.json(),
+        "photo_recognition": choice.model_dump() if choice else None,
     }
     return StreamingResponse(
         full_export.as_zip(data, await photos.names(), photos.read_for_export),

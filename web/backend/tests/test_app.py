@@ -358,6 +358,10 @@ DISH = {
 }
 
 
+NOT_CHOSEN = httpx.Response(200, json=[])
+CHOICE_PATH = "/rest/v1/photo_recognition"
+
+
 def completion(content: str | None) -> httpx.Response:
     return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
@@ -368,12 +372,19 @@ def recognising(client_for, monkeypatch):
     monkeypatch.setenv("REQUESTY_API_KEY", "key")
 
     @contextmanager
-    def make(answer: httpx.Response, photo: httpx.Response | None = None) -> Iterator[tuple]:
-        sent: dict[str, list[dict]] = {"meals": [], "record_recognition": []}
+    def make(
+        answer: httpx.Response,
+        photo: httpx.Response | None = None,
+        choice: httpx.Response = NOT_CHOSEN,
+    ) -> Iterator[tuple]:
+        sent: dict[str, list[dict]] = {"requesty": [], "meals": [], "record_recognition": []}
 
         def internet(request: httpx.Request) -> httpx.Response:
             if request.url.host == "router.eu.requesty.ai":
+                sent["requesty"].append(json.loads(request.content))
                 return answer
+            if request.url.path == CHOICE_PATH:
+                return choice
             if request.url.path == "/auth/v1/user":
                 return account()
             if request.url.path.startswith("/storage/"):
@@ -423,6 +434,28 @@ def test_a_saved_meal_waits_through_an_outage_only(recognising, answer, photo, s
         response = client.post("/api/meals/recognition", headers=BEARER)
     assert response.json() == ([MEAL_ID] if settled else [])
     assert len(sent["record_recognition"]) == settled
+
+
+@pytest.mark.parametrize(
+    ("choice", "status", "settled"),
+    [
+        (httpx.Response(200, json=[{"enabled": False}]), 409, [MEAL_ID]),
+        # Unknown, so nothing may be sent, but the meal can still be recognised later.
+        (httpx.Response(503), 503, []),
+    ],
+)
+def test_no_photo_is_sent_unless_recognition_is_known_to_be_on(
+    recognising, choice, status, settled
+):
+    with recognising(completion(json.dumps(DISH)), choice=choice) as (client, sent):
+        photo = client.post("/api/recognitions", content=JPEG, headers=BEARER)
+        late = client.post("/api/meals/recognition", headers=BEARER)
+    assert photo.status_code == status
+    assert late.json() == settled
+    assert sent["requesty"] == []
+    nothing = {"dish_name": None, "dish_portion": None, "dish_foods": []}
+    empty = {"meal_id": MEAL_ID, **nothing, "visible": [], "hidden": []}
+    assert sent["record_recognition"] == [empty for _ in settled]
 
 
 def test_without_a_key_a_meal_is_saved_to_fill_in_by_hand(recognising, monkeypatch):
@@ -1209,6 +1242,8 @@ def test_a_user_gets_a_number_of_recognitions_a_day(client_for, monkeypatch):
         if request.url.host == "router.eu.requesty.ai":
             asked.append(request)
             return completion(json.dumps(DISH))
+        if request.url.path == CHOICE_PATH:
+            return NOT_CHOSEN
         if request.url.path == "/auth/v1/user":
             user = request.headers["authorization"].removeprefix("Bearer ")
             return account(user)
@@ -1249,6 +1284,8 @@ def test_waiting_meals_are_recognised_a_few_at_a_time(client_for, monkeypatch):
             await asyncio.sleep(0.02)
             photos_held -= 1
             return completion(json.dumps(DISH))
+        if request.url.path == CHOICE_PATH:
+            return NOT_CHOSEN
         if request.url.path == "/auth/v1/user":
             return account()
         if request.url.path.startswith("/storage/"):
@@ -1296,6 +1333,8 @@ def test_a_refused_or_failed_recognition_frees_its_place(client_for, monkeypatch
     def internet(request: httpx.Request) -> httpx.Response:
         if request.url.host == "router.eu.requesty.ai":
             return next(replies)
+        if request.url.path == CHOICE_PATH:
+            return NOT_CHOSEN
         user = request.headers["authorization"].removeprefix("Bearer ")
         return account(user)
 
@@ -1371,6 +1410,8 @@ def test_only_the_image_of_a_photo_is_sent_stored_shown_and_exported(
             content = json.loads(request.content)["messages"][0]["content"]
             recognised.append(b64decode(content[1]["image_url"]["url"].partition(",")[2]))
             return completion(json.dumps(DISH))
+        if path == CHOICE_PATH:
+            return NOT_CHOSEN
         if path == "/auth/v1/user":
             return account()
         if "/object/list/" in path:
@@ -1414,6 +1455,8 @@ def test_a_stored_non_jpeg_is_not_sent_or_shown_but_is_exported_as_stored(client
         if request.url.host == "router.eu.requesty.ai":
             recognised.append(request)
             return completion(json.dumps(DISH))
+        if path == CHOICE_PATH:
+            return NOT_CHOSEN
         if path == "/auth/v1/user":
             return account()
         if "/object/list/" in path:

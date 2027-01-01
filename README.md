@@ -81,6 +81,11 @@ address. Postgres and storage policies enforce that, not the backend, so:
 - A meal saved before its photo was recognised has `awaiting_recognition`. The backend
   (`web/backend/late_recognition.py`) fills it in after the save, with the user's token. If that
   fails, it tries again when the user opens Today.
+- The user can turn recognition off (`gut_tracker.photo_recognition`; no row means on). Anything that
+  sends a photo must ask `is_turned_on` in `web/backend/recognition_choice.py` right before, and send
+  nothing if it raises. Turning it off also ends the waiting of saved meals, so that they are not
+  sent if it is turned on again. Versions from before this choice ignore it: before going back to
+  one, remove `REQUESTY_API_KEY` from the Railway environment.
 - The backend passes the user's own token, or the assistant's, on to Supabase. It never holds a
   service-role key.
 - Supabase is asked about each caller, so `web/backend/limits.py` limits checks that do not let the

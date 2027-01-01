@@ -17,7 +17,7 @@ The app SHALL let the user log a meal, snack or drink by taking or choosing a ph
 - **THEN** the user can set the time the meal was eaten before saving
 
 ### Requirement: Fill in the entry with AI
-The app SHALL use AI to fill in the entry from the photo: a name for the dish, each food it recognises, a rough portion (small, medium or large) and the trigger ingredients it can see. It MUST let the user correct any of these before or after saving.
+Unless the user turned recognition off, the app SHALL use AI to fill in the entry from the photo: a name for the dish, each food it recognises, a rough portion (small, medium or large) and the trigger ingredients it can see. It MUST let the user correct any of these before or after saving.
 
 #### Scenario: Several foods in one photo
 - **WHEN** a photo shows a curry, rice and a glass of milk
@@ -76,8 +76,12 @@ The app SHALL ask about likely trigger ingredients that a photo cannot show, suc
 - **THEN** the ingredient is stored as unconfirmed, not as present
 
 ### Requirement: Save without recognition
-The app SHALL save the meal even when photo recognition fails or is unavailable.
+The app SHALL save the meal even when photo recognition fails, is unavailable or is turned off.
 
 #### Scenario: Recognition fails
 - **WHEN** foods cannot be recognised
+- **THEN** the photo and time are saved and the user can add foods and ingredients by hand
+
+#### Scenario: Recognition is off
+- **WHEN** the user has turned recognition off and photographs a meal
 - **THEN** the photo and time are saved and the user can add foods and ingredients by hand

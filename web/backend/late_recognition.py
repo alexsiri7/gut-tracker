@@ -12,6 +12,7 @@ from database import Database, DatabaseError, Db
 from jpeg import NotJpeg
 from photos import MealPhotos, PhotoMissing, Photos, StorageUnavailable, photo_name
 from recognition import Dish, PhotoRecognition, Recognition, Unavailable, Unusable
+from recognition_choice import is_turned_on
 
 logger = logging.getLogger(__name__)
 
@@ -71,10 +72,13 @@ class LateRecognition:
         return True
 
     async def _dish(self, meal_id: UUID) -> Dish:
-        """An empty one if this photo can never be recognised, so that it is not tried forever."""
+        """An empty one if this photo can never be recognised, so that it is not tried forever, or
+        if the user turned recognition off, so that it is not sent if they turn it on again."""
         try:
             # Before the photo is read, so that waiting meals hold none in memory.
             async with self.recognition.turn(self.user_id):
+                if not await is_turned_on(self.db):
+                    return Dish()
                 return await self.recognition.recognise(await self.photos.read(photo_name(meal_id)))
         except (Unusable, PhotoMissing, NotJpeg):
             return Dish()

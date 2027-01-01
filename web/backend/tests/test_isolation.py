@@ -314,6 +314,56 @@ def test_stranger_cannot_read_or_change_weekly_measures(supabase, app, owner, st
     assert check_ins(app, owner) == before
 
 
+def recognition_is_on(app: TestClient, person: Person) -> bool:
+    response = app.get("/api/photo-recognition", headers=person.headers)
+    return response.raise_for_status().json()["enabled"]
+
+
+def choose_recognition(app: TestClient, person: Person, enabled: bool) -> None:
+    app.put(
+        "/api/photo-recognition", json={"enabled": enabled}, headers=person.headers
+    ).raise_for_status()
+
+
+def test_stranger_cannot_read_or_change_whether_photos_are_recognised(supabase, app, stranger):
+    owner = sign_up(supabase)
+    table = "/rest/v1/photo_recognition"
+
+    def plant() -> httpx.Response:
+        return supabase.post(
+            table,
+            json={"user_id": owner.id, "enabled": True},
+            headers={**stranger, "Prefer": "resolution=merge-duplicates"},
+        )
+
+    assert plant().is_client_error
+    assert recognition_is_on(app, owner)
+    choose_recognition(app, owner, False)
+
+    read = supabase.get(table, headers=stranger)
+    assert read.status_code == 401 or read.json() == []
+    assert plant().is_client_error
+    of_owner = {"user_id": f"eq.{owner.id}"}
+    supabase.patch(table, params=of_owner, json={"enabled": True}, headers=stranger)
+    supabase.delete(table, params=of_owner, headers=stranger)
+    assert not recognition_is_on(app, owner)
+
+    choose_recognition(app, owner, True)
+    assert recognition_is_on(app, owner)
+
+
+def test_turning_recognition_off_settles_only_the_callers_waiting_meals(supabase, app):
+    person, other = sign_up(supabase), sign_up(supabase)
+    for each in (person, other):
+        eat(supabase, each, {"day": 2, "awaiting_recognition": True, "removed_items": ["Rice"]})
+
+    choose_recognition(app, person, False)
+
+    [settled], [waiting] = stored(person)["meals"], stored(other)["meals"]
+    assert (settled["awaiting_recognition"], settled["removed_items"]) == (False, [])
+    assert (waiting["awaiting_recognition"], waiting["removed_items"]) == (True, ["Rice"])
+
+
 @pytest.mark.parametrize(
     "measures",
     [
@@ -1471,6 +1521,7 @@ def someone_with_all_kinds_of_data(supabase: httpx.Client, app: TestClient) -> t
     eat(supabase, person, {"day": 2, "foods": ["Onion"]})
     log_days(supabase, person, "drinks", "had_at", {"day": 2, "kind": "coffee"})
     save_check_in(app, person, "2026-03-04T08:00:00Z", 83.7, None)
+    choose_recognition(app, person, False)
     supabase.post(
         "/rest/v1/google_health", json={"refresh_token": "google-token"}, headers=person.headers
     ).raise_for_status()
@@ -1502,6 +1553,8 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
     assert data.pop("google_health") == {key: google[key] for key in ("refused", "imported_at")}
     names = ("name", "approved_at", "connected")
     assert data.pop("assistants") == [{key: assistant[key] for key in names}]
+    assert rows.pop("photo_recognition") == [{"user_id": owner.id, "enabled": False}]
+    assert data.pop("photo_recognition") == {"enabled": False}
     assert data == rows
     photos = {name: archive.read(name) for name in archive.namelist() if name != "data.json"}
     meal_photo = f"photos/{rows['meals'][0]['id']}.jpg"
@@ -1509,6 +1562,7 @@ def test_everything_can_be_exported_and_deleted(supabase, app, monkeypatch):
 
     app.delete("/api/everything", headers=owner.headers).raise_for_status()
     assert [table for table, found in stored(owner).items() if found] == []
+    assert recognition_is_on(app, owner)
     assert list_folder(supabase, owner.id, owner.headers) == []
     assert revoked == ["google-token"]
     assert call_tool(app, token, "read_suspects").status_code == 401

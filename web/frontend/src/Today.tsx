@@ -83,6 +83,10 @@ export function Today(props: {
           <input type="file" accept="image/*" onChange={pick} />
         </label>
       </div>
+      <p>
+        Meal photos go to an outside AI service that recognises the food, unless you turn this off.{' '}
+        <Link to="/settings">Photo recognition settings</Link>
+      </p>
       {savedElsewhere && (
         <p role="status">
           Saved in the log of {dayText(savedElsewhere.day, { dateStyle: 'full' })}.{' '}
